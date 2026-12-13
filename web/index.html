@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GeoEdge: live structural mesh</title>
+<style>
+  :root { --bg:#0d1117; --panel:#151b23; --line:#2a323d; --text:#e6edf3; --dim:#8b949e; --accent:#58a6ff; --bad:#ff6b5e; --ok:#56d364; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.45 -apple-system, system-ui, sans-serif; }
+  .app { display:grid; grid-template-columns: minmax(0,1fr) 330px; height:100vh; }
+  .stage { display:grid; grid-template-rows: minmax(0,1fr) 190px; min-width:0; }
+  .view { position:relative; min-height:0; }
+  #gl { width:100%; height:100%; display:block; cursor:grab; touch-action:none; }
+  .title { position:absolute; left:16px; top:12px; pointer-events:none; }
+  .title h1 { margin:0; font-size:18px; letter-spacing:.3px; }
+  .title p, .legend, .hint { margin:2px 0 0; color:var(--dim); }
+  .legend { position:absolute; left:16px; bottom:8px; display:flex; flex-wrap:wrap; gap:14px; pointer-events:none; }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; }
+  .charts { display:grid; grid-template-columns:1fr 1fr; grid-template-rows:minmax(0,1fr); border-top:1px solid var(--line); min-height:0; }
+  .chart { padding:8px 12px; min-width:0; min-height:0; display:flex; flex-direction:column; }
+  .chart + .chart { border-left:1px solid var(--line); }
+  .chart canvas { width:100%; flex:1 1 0; height:0; min-height:0; }
+  aside { background:var(--panel); border-left:1px solid var(--line); overflow:auto; padding:14px 16px; }
+  h2 { font-size:11px; text-transform:uppercase; letter-spacing:.8px; color:var(--dim); margin:14px 0 8px; }
+  h2:first-child { margin-top:0; }
+  .status { padding:10px 12px; border-radius:6px; border:1px solid var(--line); font-weight:600; }
+  .status.alarm { border-color:var(--bad); color:var(--bad); }
+  .status.clear { border-color:var(--ok); color:var(--ok); }
+  .nums { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .num { border:1px solid var(--line); border-radius:6px; padding:6px 10px; }
+  .num b { display:block; font-size:18px; font-variant-numeric:tabular-nums; }
+  .num span { color:var(--dim); font-size:11px; }
+  label { display:block; margin:8px 0 2px; }
+  label output { float:right; color:var(--accent); font-variant-numeric:tabular-nums; }
+  input[type=range], select { width:100%; accent-color:var(--accent); }
+  select { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px; }
+  .check { display:flex; gap:8px; align-items:center; }
+  .off { opacity:.4; }
+  @media (max-width: 860px) {
+    .app { grid-template-columns:1fr; height:auto; }
+    .stage { grid-template-rows: 62vh 320px; }
+    .charts { grid-template-columns:1fr; grid-template-rows:1fr 1fr; }
+    aside { border-left:0; border-top:1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="stage">
+    <div class="view">
+      <canvas id="gl"></canvas>
+      <div class="title">
+        <h1>GeoEdge</h1>
+        <p>Four fiber strain readings &rarr; 3D shape &rarr; damage location</p>
+        <p class="hint">Drag to rotate, scroll to zoom. Rod drawn 3&times; thicker than it is.</p>
+      </div>
+      <div class="legend">
+        <span><i class="sw" style="background:#7f93ad"></i>reconstructed, healthy</span>
+        <span><i class="sw" style="background:#ff4433"></i>estimated stiffness loss</span>
+        <span><i class="sw" style="background:#ffd866"></i>true shape (ghost) and true damage</span>
+        <span><i class="sw" style="background:#4fd6e8"></i>straight fibers</span>
+        <span><i class="sw" style="background:#d783ff"></i>helical fiber</span>
+      </div>
+    </div>
+    <div class="charts">
+      <div class="chart"><div>Stiffness loss along the rod <span class="hint">(band = true damage)</span></div><canvas id="loss"></canvas></div>
+      <div class="chart"><div>Fiber strain, microstrain <span class="hint" id="range"></span></div><canvas id="strain"></canvas></div>
+    </div>
+  </div>
+  <aside>
+    <h2>Detector</h2>
+    <div class="status" id="status">Connecting&hellip;</div>
+    <h2>Reconstruction against ground truth</h2>
+    <div class="nums">
+      <div class="num"><b id="tip">-</b><span>tip error, mm</span></div>
+      <div class="num"><b id="ang">-</b><span>tip angle error, deg</span></div>
+      <div class="num"><b id="rms">-</b><span>shape RMS, mm</span></div>
+      <div class="num"><b id="lat">-</b><span>pipeline, &micro;s</span></div>
+    </div>
+    <h2>Geometry the software believes</h2>
+    <select id="flaw">
+      <option value="0">Correct geometry</option>
+      <option value="1">Fiber bundle clocked +10&deg;</option>
+      <option value="2">One fiber off by 10&deg;</option>
+      <option value="3">Two fibers swapped</option>
+      <option value="4">Fiber radius 10% too large</option>
+      <option value="5">Gauge positions shifted 10 mm</option>
+      <option value="6">Segments connected in wrong order</option>
+      <option value="7">Rotations added as flat vectors</option>
+      <option value="8">Twist ignored</option>
+      <option value="9">Temperature treated as stretch</option>
+    </select>
+    <h2>Damage</h2>
+    <label>Position <output></output></label><input type="range" id="damage_pos" min="0.02" max="0.98" step="0.01" value="0.35" data-unit=" m">
+    <label>Stiffness lost <output></output></label><input type="range" id="severity" min="0" max="0.7" step="0.01" value="0.3">
+    <h2>Load</h2>
+    <label class="check"><input type="checkbox" id="autoload" checked> Vary the load automatically</label>
+    <div id="manual">
+      <label>Tip force <output></output></label><input type="range" id="force" min="0" max="90" step="1" value="45" data-unit=" N">
+      <label>Force direction <output></output></label><input type="range" id="direction" min="-180" max="180" step="5" value="-90" data-unit="&deg;">
+      <label>Tip torque <output></output></label><input type="range" id="torque" min="-20" max="20" step="0.5" value="3" data-unit=" Nm">
+    </div>
+    <h2>Real-world trouble</h2>
+    <label>Strain noise <output></output></label><input type="range" id="noise_ue" min="0" max="300" step="5" value="5" data-unit=" &micro;&epsilon;">
+    <label>Temperature strain <output></output></label><input type="range" id="temp_ue" min="-300" max="300" step="10" value="0" data-unit=" &micro;&epsilon;">
+    <label>Self-weight (not modelled) <output></output></label><input type="range" id="weight" min="0" max="100" step="2" value="0" data-unit=" N/m">
+  </aside>
+</div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+
+// ---------- controls ----------
+function send(id, v) { fetch(`/set?${id}=${v}`).catch(() => {}); }
+function readout(el) {
+  if (el.type !== 'range') return;
+  const out = el.previousElementSibling.querySelector('output');
+  const v = +el.value;
+  out.textContent = el.id === 'severity' ? Math.round(v * 100) + '%'
+    : (el.id === 'damage_pos' ? v.toFixed(2) : v) + (el.dataset.unit || '');
+}
+function syncManual() { $('manual').classList.toggle('off', $('autoload').checked); }
+const controls = ['flaw', 'damage_pos', 'severity', 'force', 'direction', 'torque', 'noise_ue', 'temp_ue', 'weight'];
+for (const id of controls) {
+  const el = $(id);
+  readout(el);
+  el.addEventListener('input', () => {
+    readout(el);
+    if (['force', 'direction', 'torque'].includes(id) && $('autoload').checked) {
+      $('autoload').checked = false; send('autoload', 0); syncManual();
+    }
+    send(id, el.value);
+  });
+}
+$('autoload').addEventListener('change', e => { send('autoload', e.target.checked ? 1 : 0); syncManual(); });
+syncManual();
+// Make the server match the page after a reload.
+function pushAll() {
+  const q = controls.map(id => `${id}=${$(id).value}`).join('&');
+  fetch(`/set?${q}&autoload=${$('autoload').checked ? 1 : 0}`).catch(() => {});
+}
+
+// ---------- WebGL ----------
+const canvas = $('gl');
+const gl = canvas.getContext('webgl', { antialias: true });
+if (!gl) $('status').textContent = 'WebGL is not available in this browser.';
+const VS = `attribute vec3 p, n, c; uniform mat4 m; varying vec3 vn, vc;
+void main() { vn = n; vc = c; gl_Position = m * vec4(p, 1.0); }`;
+const FS = `precision mediump float; varying vec3 vn, vc; uniform float lit, alpha;
+void main() {
+  float d = max(dot(normalize(vn + vec3(1e-6)), normalize(vec3(0.4, 0.8, 0.5))), 0.0);
+  gl_FragColor = vec4(vc * mix(1.0, 0.35 + 0.75 * d, lit), alpha);
+}`;
+function shader(type, src) {
+  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog); gl.useProgram(prog);
+const loc = { p: gl.getAttribLocation(prog, 'p'), n: gl.getAttribLocation(prog, 'n'), c: gl.getAttribLocation(prog, 'c'),
+  m: gl.getUniformLocation(prog, 'm'), lit: gl.getUniformLocation(prog, 'lit'), alpha: gl.getUniformLocation(prog, 'alpha') };
+const buf = { p: gl.createBuffer(), n: gl.createBuffer(), c: gl.createBuffer(), i: gl.createBuffer() };
+
+// Math frame (z along the rod) -> view frame (x along the rod). A proper rotation.
+const toView = (a, i) => [a[i + 2] / 1000, a[i + 1] / 1000, -a[i] / 1000];
+const points = a => { const out = []; for (let i = 0; i < a.length; i += 3) out.push(toView(a, i)); return out; };
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = a => { const l = Math.hypot(...a) || 1; return mul(a, 1 / l); };
+
+function draw(pos, nrm, col, index, { lit = 1, alpha = 1, mode = gl.TRIANGLES, depthWrite = true } = {}) {
+  const set = (b, l, data) => {
+    gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STREAM_DRAW);
+    gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 3, gl.FLOAT, false, 0, 0);
+  };
+  set(buf.p, loc.p, pos); set(buf.n, loc.n, nrm); set(buf.c, loc.c, col);
+  gl.uniform1f(loc.lit, lit); gl.uniform1f(loc.alpha, alpha); gl.depthMask(depthWrite);
+  if (index) {
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buf.i);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(index), gl.STREAM_DRAW);
+    gl.drawElements(mode, index.length, gl.UNSIGNED_SHORT, 0);
+  } else gl.drawArrays(mode, 0, pos.length / 3);
+}
+
+// Thin tube along a polyline, used for fibers, rings, arrows and the ghost.
+function tube(path, radius, color, sides = 6, opts = {}) {
+  const pos = [], nrm = [], col = [], idx = [];
+  let u = null;
+  for (let i = 0; i < path.length; i++) {
+    const t = unit(sub(path[Math.min(i + 1, path.length - 1)], path[Math.max(i - 1, 0)]));
+    const ref = u || (Math.abs(t[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]);
+    u = unit(sub(ref, mul(t, ref[0] * t[0] + ref[1] * t[1] + ref[2] * t[2])));
+    const v = cross(t, u);
+    for (let j = 0; j < sides; j++) {
+      const a = 2 * Math.PI * j / sides, n = add(mul(u, Math.cos(a)), mul(v, Math.sin(a)));
+      pos.push(...add(path[i], mul(n, radius))); nrm.push(...n); col.push(...color);
+    }
+  }
+  for (let i = 0; i + 1 < path.length; i++)
+    for (let j = 0; j < sides; j++) {
+      const a = i * sides + j, b = i * sides + (j + 1) % sides;
+      idx.push(a, b, a + sides, b, b + sides, a + sides);
+    }
+  draw(pos, nrm, col, idx, opts);
+}
+
+// ---------- camera ----------
+let yaw = 0.45, pitch = 0.22, dist = 1.55, drag = null;
+canvas.addEventListener('pointerdown', e => { drag = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointerup', () => drag = null);
+canvas.addEventListener('pointermove', e => {
+  if (!drag) return;
+  yaw -= (e.clientX - drag[0]) * 0.006;
+  pitch = Math.max(-1.4, Math.min(1.4, pitch + (e.clientY - drag[1]) * 0.006));
+  drag = [e.clientX, e.clientY];
+});
+canvas.addEventListener('wheel', e => { e.preventDefault(); dist = Math.max(0.4, Math.min(4, dist * Math.exp(e.deltaY * 0.001))); }, { passive: false });
+function viewProjection(aspect) {
+  const target = [0.52, -0.08, 0];
+  const d = dist * Math.max(1, 1.35 / aspect);  // keep the rod in frame on narrow screens
+  const eye = add(target, mul([Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)], d));
+  const z = unit(sub(eye, target)), x = unit(cross([0, 1, 0], z)), y = cross(z, x);
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const view = [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, eye), -dot(y, eye), -dot(z, eye), 1];
+  const f = 1 / Math.tan(0.35), near = 0.05, far = 20;
+  const proj = [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0];
+  const m = new Float32Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++)
+    for (let k = 0; k < 4; k++) m[c * 4 + r] += proj[k * 4 + r] * view[c * 4 + k];
+  return m;
+}
+
+// ---------- drawing ----------
+let meshInfo = null, frame = null;
+const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const heat = loss => mix([0.50, 0.58, 0.68], [1.0, 0.24, 0.18], Math.min(1, loss / 0.3));
+
+function ringAt(path, s, radius, color) {
+  const i = Math.max(0, Math.min(path.length - 2, Math.floor(s * (path.length - 1))));
+  const t = unit(sub(path[i + 1], path[i])), c = mix(path[i], path[i + 1], s * (path.length - 1) - i);
+  const u = unit(cross(t, Math.abs(t[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), v = cross(t, u);
+  const ring = [];
+  for (let j = 0; j <= 32; j++) {
+    const a = 2 * Math.PI * j / 32;
+    ring.push(add(c, add(mul(u, radius * Math.cos(a)), mul(v, radius * Math.sin(a)))));
+  }
+  tube(ring, 0.0028, color);
+}
+
+function render() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(0.051, 0.067, 0.09, 1); gl.depthMask(true);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
+  gl.uniformMatrix4fv(loc.m, false, viewProjection(w / h));
+
+  // floor grid and clamp
+  const gp = [], gn = [], gc = [];
+  for (let i = -4; i <= 4; i++) { gp.push(-0.2, -0.46, i * 0.1, 1.2, -0.46, i * 0.1); }
+  for (let i = -2; i <= 12; i++) { gp.push(i * 0.1, -0.46, -0.4, i * 0.1, -0.46, 0.4); }
+  for (let i = 0; i < gp.length / 3; i++) { gn.push(0, 1, 0); gc.push(0.16, 0.2, 0.25); }
+  draw(gp, gn, gc, null, { lit: 0, mode: gl.LINES });
+  tube([[-0.04, 0, 0], [0, 0, 0]], 0.055, [0.32, 0.36, 0.42], 4);
+  if (!frame || !meshInfo) return;
+
+  // reconstructed mesh, coloured by estimated stiffness loss
+  const S = meshInfo.sides, N = meshInfo.segments;
+  const nodes = points(frame.nodes), pos = [], nrm = [], col = [];
+  const verts = points(frame.verts);
+  for (let k = 0; k <= N; k++) {
+    const loss = 0.5 * (frame.loss[Math.max(k - 1, 0)] + frame.loss[Math.min(k, N - 1)]);
+    for (let j = 0; j < S; j++) {
+      const v = verts[k * S + j];
+      pos.push(...v); nrm.push(...unit(sub(v, nodes[k]))); col.push(...heat(loss));
+    }
+  }
+  draw(pos, nrm, col, meshInfo.index);
+
+  // fibers
+  const fib = points(frame.fibers);
+  for (let i = 0; i < 3; i++) tube(fib.slice(i * (N + 1), (i + 1) * (N + 1)), 0.0022, [0.31, 0.84, 0.91], 5);
+  tube(points(frame.helix), 0.0022, [0.84, 0.51, 1.0], 5);
+
+  // load arrow at the tip
+  const [fx, fy, mz] = frame.load, tip = nodes[N];
+  const f = [0, fy, -fx], len = Math.hypot(...f);
+  if (len > 0.5) {
+    const dir = mul(f, 1 / len), end = add(tip, mul(dir, 0.0035 * len));
+    tube([add(tip, mul(dir, 0.03)), end], 0.004, [0.6, 0.85, 0.5]);
+    const side = unit(cross(dir, [1, 0, 0]));
+    for (const s of [1, -1]) tube([end, add(end, add(mul(dir, -0.03), mul(side, 0.018 * s)))], 0.004, [0.6, 0.85, 0.5]);
+  }
+
+  // true damage and true shape
+  const truth = points(frame.truth);
+  if (frame.severity > 0) {
+    ringAt(truth, frame.damage_pos - 0.04, 0.038, [1.0, 0.85, 0.4]);
+    ringAt(truth, frame.damage_pos + 0.04, 0.038, [1.0, 0.85, 0.4]);
+  }
+  if (frame.found) ringAt(nodes, frame.found_pos, 0.048, [1.0, 0.3, 0.22]);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  tube(truth, 0.030, [1.0, 0.85, 0.4], 14, { alpha: 0.22, depthWrite: false, lit: 0 });
+  gl.disable(gl.DEPTH_TEST);
+  tube(truth, 0.0016, [1.0, 0.85, 0.4], 4, { lit: 0, alpha: 0.9 });
+  gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.depthMask(true);
+}
+
+// ---------- charts ----------
+function chart(id) {
+  const c = $(id), dpr = window.devicePixelRatio || 1;
+  c.width = c.clientWidth * dpr; c.height = c.clientHeight * dpr;
+  const g = c.getContext('2d'); g.scale(dpr, dpr);
+  g.font = '10px system-ui'; g.fillStyle = '#8b949e'; g.strokeStyle = '#2a323d';
+  return { g, w: c.clientWidth, h: c.clientHeight };
+}
+function charts() {
+  if (!frame) return;
+  const L = 34, B = 14;
+  { // stiffness loss
+    const { g, w, h } = chart('loss');
+    const top = Math.max(0.4, Math.ceil(Math.max(...frame.loss, frame.severity) * 10) / 10);
+    const X = s => L + s * (w - L - 6), Y = v => h - B - v / top * (h - B - 6);
+    if (frame.severity > 0) { g.fillStyle = 'rgba(255,216,102,.16)'; g.fillRect(X(frame.damage_pos - 0.04), 4, X(0.08) - X(0), h - B - 4); }
+    g.fillStyle = '#8b949e';
+    for (const v of [0, top / 2, top]) { g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(w - 6, Y(v)); g.stroke(); g.fillText(Math.round(v * 100) + '%', 4, Y(v) + 3); }
+    g.fillText('0 m', L, h - 2); g.fillText('1 m', w - 22, h - 2);
+    g.strokeStyle = '#ff6b5e'; g.lineWidth = 2; g.beginPath();
+    frame.loss.forEach((v, k) => { const x = X((k + 0.5) / frame.loss.length); k ? g.lineTo(x, Y(v)) : g.moveTo(x, Y(v)); });
+    g.stroke();
+    g.setLineDash([3, 3]); g.strokeStyle = '#8b949e'; g.lineWidth = 1; g.beginPath(); g.moveTo(L, Y(0.1)); g.lineTo(w - 6, Y(0.1)); g.stroke();
+  }
+  { // strain
+    const { g, w, h } = chart('strain');
+    const N = frame.strain.length / 4;
+    const peak = Math.max(500, Math.ceil(Math.max(...frame.strain.map(Math.abs)) / 1000) * 1000);
+    const X = k => L + (k + 0.5) / N * (w - L - 6), Y = v => (h - B) / 2 + 2 - v / peak * ((h - B) / 2 - 2);
+    for (const v of [-peak, 0, peak]) { g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(w - 6, Y(v)); g.stroke(); g.fillText(v, 2, Y(v) + 3); }
+    g.fillText('0 m', L, h - 2); g.fillText('1 m', w - 22, h - 2);
+    ['#4fd6e8', '#58a6ff', '#56d364', '#d783ff'].forEach((color, f) => {
+      g.strokeStyle = color; g.lineWidth = 1.5; g.beginPath();
+      for (let k = 0; k < N; k++) { const y = Y(frame.strain[f * N + k]); k ? g.lineTo(X(k), y) : g.moveTo(X(k), y); }
+      g.stroke();
+    });
+  }
+}
+
+function numbers() {
+  $('tip').textContent = frame.tip_mm.toFixed(2);
+  $('ang').textContent = frame.ang_deg.toFixed(2);
+  $('rms').textContent = frame.rms_mm.toFixed(2);
+  $('lat').textContent = frame.latency_us.toFixed(0);
+  const st = $('status');
+  if (frame.found) {
+    st.className = 'status alarm';
+    const err = frame.severity > 0 ? `, ${Math.abs(frame.found_pos - frame.damage_pos).toFixed(3)} m from the true centre` : ' (FALSE ALARM: rod is healthy)';
+    st.textContent = `Damage at ${frame.found_pos.toFixed(3)} m, about ${Math.round(frame.found_loss * 100)}% stiffness lost${err}`;
+  } else {
+    st.className = 'status clear';
+    st.textContent = frame.severity >= 0.1 ? 'No damage reported (but there is damage)' : 'No damage reported';
+  }
+  if (!frame.solved) st.textContent = 'Simulator did not converge for this load';
+}
+
+// ---------- data ----------
+let smoothedLatency = null, dirty = true, chartTick = 0;
+function onFrame(data) {
+  frame = data;
+  smoothedLatency = smoothedLatency === null ? data.latency_us : 0.9 * smoothedLatency + 0.1 * data.latency_us;
+  frame.latency_us = smoothedLatency;
+  dirty = true;
+}
+function loop() {
+  if (frame || dirty) {
+    render();
+    if (dirty && frame) { dirty = false; if (chartTick++ % 2 === 0) { charts(); numbers(); } }
+  }
+  requestAnimationFrame(loop);
+}
+fetch('/mesh').then(r => r.json()).then(m => {
+  meshInfo = m;
+  pushAll();
+  const es = new EventSource('/events');
+  es.onmessage = e => onFrame(JSON.parse(e.data));
+  es.onerror = () => { $('status').className = 'status'; $('status').textContent = 'Lost connection to geoedge serve'; };
+});
+render();
+loop();
+</script>
+</body>
+</html>
