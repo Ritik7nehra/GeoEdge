@@ -108,7 +108,4 @@ and zero allocations per frame.
 - Four fibers for four unknowns: no redundancy to expose a bad sensor.
 - Not hard real time, and nothing runs on neuromorphic hardware.
 
-## How this was built
-
-Written with AI assistance (Claude). Edit this section to say what you have since
-changed, measured and verified yourself.
+ 
