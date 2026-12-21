@@ -78,3 +78,31 @@ jobs:
           YAML
           kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/dbg --timeout=120s || true
           kubectl logs dbg
+      - name: AppArmor evidence, and the same pod with an AppArmor profile set
+        continue-on-error: true
+        run: |
+          echo "--- host profiles mentioning mosquitto"; sudo grep -i mosq /sys/kernel/security/apparmor/profiles || echo "(none)"
+          echo "--- kernel log"; sudo dmesg 2>/dev/null | grep -iE 'apparmor.*(mosquitto|DENIED)' | tail -5 || true
+          for mode in RuntimeDefault Unconfined; do
+          name=aa-$(echo $mode | tr 'A-Z' 'a-z')
+          cat <<YAML | kubectl apply -f -
+          apiVersion: v1
+          kind: Pod
+          metadata: {name: $name}
+          spec:
+            restartPolicy: Never
+            securityContext:
+              seccompProfile: {type: RuntimeDefault}
+              appArmorProfile: {type: $mode}
+            containers:
+              - name: m
+                image: eclipse-mosquitto:2.0.23
+                command: ["sh", "-c"]
+                args:
+                  - |
+                    printf 'listener 1883\nallow_anonymous true\npersistence false\n' > /tmp/m.conf; chmod 644 /tmp/m.conf
+                    cat /proc/self/attr/current; echo "--- mosquitto -c as mosquitto"; su -s /bin/sh mosquitto -c "timeout 2 mosquitto -c /tmp/m.conf" 2>&1 | head -3
+          YAML
+          kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/$name --timeout=90s || true
+          echo "===== appArmorProfile $mode"; kubectl logs $name 2>&1 | head -8 || true
+          done
