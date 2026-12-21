@@ -149,7 +149,7 @@ A fleet simulator starts many virtual devices (the same C++ reconstruction and d
 MQTT. Terraform describes the AWS side: IoT Core with a per-device policy; a cold path (Firehose to Parquet in S3, Glue,
 Athena); a hot path (IoT rule, SQS with a dead-letter queue, a Lambda that keeps one open alert per device in DynamoDB, an
 IAM-authorised HTTP API); IAM with a permissions boundary; a budget, alarms and a dashboard. Prometheus and Grafana for the
-fleet, Kubernetes manifests for `kind`, and GitHub Actions workflows (`.github/workflows/`, inside this folder)
+fleet, Kubernetes manifests for `kind`, and GitHub Actions workflows (`.github/workflows/`)
 complete it. The devices are simulated; **nothing has been deployed to AWS**.
 
 | Component | Status | Evidence |
@@ -160,7 +160,7 @@ complete it. The devices are simulated; **nothing has been deployed to AWS**.
 | Terraform: fmt, validate, plan-time tests | **Verified** locally (OpenTofu, mocked provider) | `docs/evidence/local-checks.md` |
 | Terraform plan / apply, IoT, Firehose, Lambda, API on AWS | **Not run** | `docs/CLOUD.md` status table |
 | Docker image, Compose, Prometheus, Grafana, kind | **Written, not run** (no Docker here) | `Dockerfile`, `observability/`, `k8s/` |
-| GitHub Actions workflows | **Written, never executed.** They sit in this folder, so GitHub does not run them while GeoEdge is a subfolder of another repository | `.github/workflows/*.yml` |
+| GitHub Actions workflows | **Written; had never been run** when this was written (see the Actions tab for the first runs). The deploy workflow is manual | `.github/workflows/*.yml` |
 | Data-quality checks (`make data-quality`) | **Verified** on the local lake layout | `docs/DATA.md`, `cloud/tests/test_data_quality.py` |
 | dbt models, Iceberg compaction | **Written, not run** | `data/dbt/`, `cloud/athena/compaction.sql` |
 | Fifth fiber | **Simulation, one cross-section only** | `docs/FIFTH_FIBER.md`, `results/fifth_fiber.md` |

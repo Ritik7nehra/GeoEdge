@@ -1,8 +1,6 @@
 name: geoedge-terraform-deploy
 
-# These workflows are written for GeoEdge as a repository of its own: every path is relative to the geoedge folder.
-# GitHub reads workflows only from the root of a repository, so they do not run while GeoEdge is a subfolder of another
-# repository. To use them, make geoedge its own repository (or copy them to a repository root and prefix the paths).
+# This workflow had never been run when it was written; expect to fix first-run failures.
 #
 # Manual. The whole job (plan included) waits until a reviewer approves the "dev" environment in GitHub
 # (Settings > Environments > dev > Required reviewers); the apply step also needs the "apply" input. AWS access comes from

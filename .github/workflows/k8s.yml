@@ -1,8 +1,6 @@
 name: geoedge-k8s
 
-# These workflows are written for GeoEdge as a repository of its own: every path is relative to the geoedge folder.
-# GitHub reads workflows only from the root of a repository, so they do not run while GeoEdge is a subfolder of another
-# repository. To use them, make geoedge its own repository (or copy them to a repository root and prefix the paths).
+# This workflow had never been run when it was written; expect to fix first-run failures.
 #
 # Runs the fleet and a broker on a throwaway kind cluster inside the CI runner (free, no AWS). Proves that the
 # manifests apply, the probes pass and the fleet publishes. It has never been executed.

@@ -1,8 +1,6 @@
 name: geoedge-release-image
 
-# These workflows are written for GeoEdge as a repository of its own: every path is relative to the geoedge folder.
-# GitHub reads workflows only from the root of a repository, so they do not run while GeoEdge is a subfolder of another
-# repository. To use them, make geoedge its own repository (or copy them to a repository root and prefix the paths).
+# This workflow had never been run when it was written; expect to fix first-run failures.
 #
 # Publishes the fleet image when you push a tag such as geoedge-v0.3.0: to GitHub Container Registry always, and to
 # Amazon ECR as well when the repository variable AWS_ROLE_ARN is set (the same GitHub OIDC role as the deploy workflow;

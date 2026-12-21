@@ -5,8 +5,8 @@
 > section-level fifth-fiber study have since been written in this repository. What of that was run, and what was only written,
 > is in the status table of `README.md`, in `docs/CLOUD.md` and in `docs/evidence/local-checks.md`. **Still nothing has run on
 > AWS, Docker or Kubernetes.** Not done from this plan: the end-to-end fifth-fiber pipeline (about 14 files), any AWS evidence
-> (plan, apply, spoof test, destroy), the ML-reproducibility option of Phase 5, and making CI run (the workflows are in
-> `geoedge/.github/workflows/` and need GeoEdge to be its own repository, or a copy at a repository root).
+> (plan, apply, spoof test, destroy), the ML-reproducibility option of Phase 5, and getting CI green (the workflows are in
+> `.github/workflows/` of this repository; their first runs will show what breaks).
 
 Written after reading the files in this folder and running them (see "What I ran"). Every statement is tagged:
 

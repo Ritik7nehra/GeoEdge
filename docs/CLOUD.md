@@ -56,7 +56,7 @@ Added in the cloud, not sent by devices: `thing` (device name from the topic) an
 | `cloud/terraform/bootstrap/` | One-time: state bucket, a GitHub OIDC role (no stored AWS keys) and the permissions boundary |
 | `Dockerfile`, `docker-compose.yml`, `observability/` | The image, a local broker and fleet, and Prometheus and Grafana for them |
 | `k8s/` | Manifests and Kustomize overlays for kind (`docs/KUBERNETES.md`) |
-| `.github/workflows/` | CI (`ci.yml`), kind test (`k8s.yml`), manual plan/apply (`terraform-deploy.yml`), image release (`release-image.yml`). Paths are relative to this folder. GitHub reads workflows only from a repository's root, so they run only if GeoEdge is its own repository (or they are copied to a root with the paths prefixed) |
+| `.github/workflows/` | CI (`ci.yml`), kind test (`k8s.yml`), manual plan/apply (`terraform-deploy.yml`), image release (`release-image.yml`). CI, the kind test and the image release run on pushes and pull requests; the deploy workflow is manual |
 | `cloud/athena/queries.sql`, `compaction.sql` | Fleet health queries including a spoofing check (also saved in the workgroup by `athena_queries.tf`); Iceberg compaction, written not run |
 | `data/` | Data-quality checker (`data/dq/`) and a dbt project (`data/dbt/`); see `docs/DATA.md` |
 | `cloud/tests/` | Python tests: device output, the schema contract, fleet and metrics, alert store and API against fakes, provisioning, Terraform and Kubernetes and observability static checks |
@@ -147,7 +147,7 @@ terraform -chdir=cloud/terraform destroy -var-file=envs/dev.tfvars
 | Docker image, `docker compose`, Prometheus, Grafana | **Not run.** No Docker daemon on this machine |
 | Kubernetes manifests | Static checks only. **No cluster** (kind was not available); `kubectl apply` never ran |
 | MQTT publishing to a broker or IoT Core | **Not run.** The MQTT sink was tested with a fake client; paho-mqtt is not installed here |
-| GitHub Actions workflows | YAML parses; **never executed**, and they cannot run from this folder inside a larger repository (see the Pieces table). Actions are pinned by tag; pin by commit SHA for production use |
+| GitHub Actions workflows | YAML parses; **had never been executed** when this was written (check the Actions tab). Actions are pinned by tag; pin by commit SHA for production use |
 | Alert latency, cost, throughput on AWS | **Not measured** |
 | Data-quality checks on the local lake layout | Run: pass on a fresh 20-device lake; 14 tests inject each defect (`data/dq/check_lake.py`, `docs/DATA.md`) |
 | dbt models, Iceberg compaction SQL | **Written, not run.** Only text checks against the Glue schema (`test_dbt_static.py`). Scan bytes before and after compaction are **not measured** |
