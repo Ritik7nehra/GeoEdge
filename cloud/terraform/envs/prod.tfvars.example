@@ -1,0 +1,7 @@
+environment        = "prod"
+region             = "us-east-2"
+budget_email       = "you@example.com"
+monthly_budget_usd = 50
+device_ids         = []
+force_destroy      = false
+raw_retention_days = 365

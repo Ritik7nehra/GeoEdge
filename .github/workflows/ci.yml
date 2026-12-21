@@ -1,0 +1,107 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpp:
+    name: build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (warnings are errors)
+        run: make CXXFLAGS="-O2 -Werror"
+      - name: Unit tests
+        run: make test
+      - name: Sanitizers (AddressSanitizer, UBSan)
+        if: matrix.os == 'ubuntu-latest'
+        run: make sanitize
+
+  fleet:
+    name: fleet simulator and cloud scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: make build/geoedge
+      - name: Python tests (device output, fleet, provisioning, Terraform static checks)
+        run: python3 -m unittest discover -s cloud/tests -v
+      - name: Fleet smoke test (every injected damage found, no false alarm)
+        run: |
+          python3 cloud/fleet/fleet.py --devices 20 --damaged 0.25 --messages 30 --sink dir:/tmp/lake \
+            --seed 3 2> /tmp/summary.txt
+          cat /tmp/summary.txt
+          python3 - <<'PY'
+          import json
+          s = json.loads(open("/tmp/summary.txt").read().strip().splitlines()[-1])["fleet_summary"]
+          assert s["found"] == s["damaged"] and s["false_alarms"] == 0, s
+          PY
+
+  terraform:
+    name: terraform checks
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        dir: [cloud/terraform, cloud/terraform/bootstrap]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~> 1.9"
+      - name: Format
+        run: terraform fmt -check -diff -recursive
+        working-directory: ${{ matrix.dir }}
+      - name: Validate
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+        working-directory: ${{ matrix.dir }}
+      # Report only: Trivy rates SSE-S3 (instead of a customer-managed KMS key) and an unencrypted SNS topic as HIGH.
+      # Those are deliberate here (a CMK adds cost and CloudWatch-to-SNS key policies); see docs/CLOUD.md. Make it blocking
+      # (exit-code "1") once you have decided what to accept.
+      - name: Security scan of the Terraform (Trivy, report only)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: ${{ matrix.dir }}
+          severity: HIGH,CRITICAL
+          exit-code: "0"
+
+  image:
+    name: container image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build (not pushed)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: geoedge-fleet:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Run the image
+        run: docker run --rm geoedge-fleet:ci --devices 3 --messages 5 --sink stdout > /dev/null
+      - name: Vulnerability scan (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: geoedge-fleet:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"

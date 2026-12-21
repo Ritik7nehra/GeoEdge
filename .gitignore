@@ -1,3 +1,13 @@
 build/
 beam.obj
 *.csv
+
+# cloud
+certs/
+*.tfstate
+*.tfstate.*
+.terraform/
+*.tfvars
+!*.tfvars.example
+cloud/terraform/backend.tf
+__pycache__/

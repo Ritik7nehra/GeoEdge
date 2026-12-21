@@ -1,0 +1,61 @@
+name: terraform-deploy
+
+# Manual. The whole job (plan included) waits until a reviewer approves the "dev" environment in GitHub
+# (Settings > Environments > dev > Required reviewers); the apply step also needs the "apply" input. AWS access comes from OIDC: no stored AWS keys.
+# One-time setup: run cloud/terraform/bootstrap, then set the repository variables AWS_ROLE_ARN and TF_STATE_BUCKET
+# BUDGET_EMAIL and (optionally) DEVICE_IDS, a JSON list. None of these are secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Apply after the plan (still needs the environment's approval)"
+        type: boolean
+        default: false
+
+permissions:
+  id-token: write   # request the OIDC token
+  contents: read
+
+concurrency:
+  group: terraform-dev
+  cancel-in-progress: false
+
+jobs:
+  plan-and-apply:
+    runs-on: ubuntu-latest
+    environment: dev
+    env:
+      TF_VAR_budget_email: ${{ vars.BUDGET_EMAIL }}
+      TF_VAR_environment: dev
+      TF_VAR_device_ids: ${{ vars.DEVICE_IDS || '[]' }}   # e.g. ["arm-0001","arm-0002"]
+    defaults:
+      run:
+        working-directory: cloud/terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~> 1.10"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-2
+      - name: Init with the remote state bucket
+        run: |
+          cat > backend.tf <<BACKEND
+          terraform {
+            backend "s3" {
+              bucket       = "${{ vars.TF_STATE_BUCKET }}"
+              key          = "geoedge/dev/terraform.tfstate"
+              region       = "us-east-2"
+              encrypt      = true
+              use_lockfile = true
+            }
+          }
+          BACKEND
+          terraform init -input=false
+      - name: Plan
+        run: terraform plan -input=false -out=tfplan
+      - name: Apply
+        if: ${{ inputs.apply }}
+        run: terraform apply -input=false tfplan

@@ -43,6 +43,7 @@ struct Damage {
 struct Load {
     Vec3 force{0, -40, 0};  // tip force, world frame [N]
     Vec3 moment{0, 0, 3};   // tip moment, world frame [N m]
+    double lift = 0.0;      // distributed lift along +y, world frame [N/m]: elliptical, peak at the root
 };
 
 struct Scene {
@@ -86,15 +87,24 @@ public:
             Vec3 p{};
             const Vec3 tip = p_[kFine];
             double change = 0;
-            // suffix_[i] = sum of segment midpoints from i to the tip, for the self-weight moment.
-            suffix_[kFine] = {};
-            for (std::size_t i = kFine; i-- > 0;) suffix_[i] = suffix_[i + 1] + (p_[i] + p_[i + 1]) * 0.5;
-            const Vec3 weight{0, -scene_.self_weight, 0};
+            // Distributed load q_j (world frame) on each fine segment: self-weight plus elliptical lift.
+            // The moment it puts on segment i is  sum_{j>i} (mid_j - mid_i) x q_j ds
+            //   = smq_[i] - mid_i x sq_[i]   with the two suffix sums below.
+            sq_[kFine] = {};
+            smq_[kFine] = {};
+            for (std::size_t i = kFine; i-- > 0;) {
+                const Vec3 mid = (p_[i] + p_[i + 1]) * 0.5;
+                const double t = (static_cast<double>(i) + 0.5) * ds / scene_.length;
+                const double ell = std::sqrt(std::max(0.0, 1.0 - t * t));
+                const Vec3 q{0, load.lift * ell - scene_.self_weight, 0};
+                sq_[i] = sq_[i + 1] + q * ds;
+                smq_[i] = smq_[i + 1] + cross(mid, q) * ds;
+            }
             for (int i = 0; i < kFine; ++i) {
                 const double s = (i + 0.5) * ds;
                 const Vec3 mid_old = (p_[static_cast<std::size_t>(i)] + p_[static_cast<std::size_t>(i) + 1]) * 0.5;
-                const Vec3 lever = (suffix_[static_cast<std::size_t>(i)] - mid_old * static_cast<double>(kFine - i)) * ds;
-                const Vec3 m = load.moment + cross(tip - mid_old, load.force) + cross(lever, weight);
+                const Vec3 m = load.moment + cross(tip - mid_old, load.force) + smq_[static_cast<std::size_t>(i)] -
+                               cross(mid_old, sq_[static_cast<std::size_t>(i)]);
                 const Vec3 guess = compliance(s, R.transpose() * m);
                 const Vec3 kap = compliance(s, (R * exp_so3(guess * (0.5 * ds))).transpose() * m);
                 const Vec3 phi = kap * ds;
@@ -164,12 +174,12 @@ public:
 
 private:
     Vec3 compliance(double s, const Vec3& m) const {
-        const double f = stiffness_factor(s);
-        return {m.x / (scene_.stiffness.EI * f), m.y / (scene_.stiffness.EI * f), m.z / (scene_.stiffness.GJ * f)};
+        // Damage scales every stiffness at s, so it divides the compliance.
+        return (scene_.stiffness.compliance(s, scene_.length) * m) * (1.0 / stiffness_factor(s));
     }
 
     Scene scene_;
-    std::array<Vec3, kFine + 1> p_{}, new_p_{}, suffix_{};
+    std::array<Vec3, kFine + 1> p_{}, new_p_{}, sq_{}, smq_{};
     std::array<Vec3, kFine> kappa_{};
     std::array<double, kFine> axial_{};
     std::array<Mat3, kFine + 1> frame_{};

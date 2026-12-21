@@ -2,7 +2,12 @@
 
 A software-only C++17 system. Simulated strain from four optical fibers on a rod
 is turned into the rod's 3D shape, and local stiffness damage is located, live.
-No third-party libraries. No heap allocation in the per-frame path.
+It is applied to two aircraft-style structures (a CFRP drone arm with motor vibration and a
+tapered, swept wing), compared with a small neural detector, given error bars and a load filter,
+run as a two-thread streaming pipeline, and used to project remaining life.
+The C++ core has no third-party libraries and no heap allocation in the per-frame path.
+Python (PyTorch) is used only to train the neural detector and to analyse results.
+Everything above is simulation except the one real-data analysis described under "Real data".
 
 ![viewer](docs/viewer.png)
 
@@ -21,10 +26,19 @@ make test
 | `geoedge compare` | effect of each geometry error, saved to `results/` |
 | `geoedge sweep` | where damage detection works and fails, saved to `results/` |
 | `geoedge bench` | latency, allocations, memory, memory layout, saved to `results/` |
+| `geoedge aero` | drone arm and tapered swept wing: geometry errors, detection sweeps, limits of the known-stiffness assumption (`results/aero.md`) |
+| `geoedge loadkf` | tip-pose error bars checked by Monte Carlo, and a Kalman filter on the applied load (`results/load_filter.md`) |
+| `geoedge pipeline [s] [model]` | producer + consumer threads with a lock-free ring buffer: latency and jitter at 500 Hz (`results/pipeline.md`) |
+| `geoedge emit [options]` | one simulated device writing JSON telemetry lines; the building block of the cloud layer (`docs/CLOUD.md`) |
+| `geoedge dataset ...`, `geoedge fatigue ...`, `geoedge nn ...` | simulated training data, simulated damage growth, and the exported network run in C++ float32 / int8 |
 | `geoedge record \| geoedge stream` | the pipeline fed by CSV, with no simulator behind it |
 | `geoedge export beam.obj` | the reconstructed mesh |
 
-`make sanitize` runs the tests under AddressSanitizer and UBSan.
+`make sanitize` runs the tests under AddressSanitizer and UBSan. `make fast` builds `build/geoedge_fast` with `-O3`
+(optionally `ARCH="-march=native"`) and `make fast-bench` benchmarks it.
+
+Python side (needs `torch`, `numpy`, `pandas`): `ml/train.py` trains the networks, `ml/export_nn.py` writes
+`models/*.gemodel`, `ml/compare_models.py` compares four network variants, `ml/remaining_life.py` fits damage growth, `ml/real_fbg.py` runs the Mendeley FBG impact analysis.
 
 ## The chain
 
@@ -62,9 +76,8 @@ lost stiffness. Evidence is accumulated across frames and load directions.
 
 ## Results
 
-Full tables are in `results/`. All numbers are **simulation**. The timing table in
-`results/benchmark.md` was measured on an Apple M6 (macOS, Apple clang 21, `-O2`).
-Run `make results` to get your own.
+Full tables are in `results/`. All numbers are **simulation**, and the timing was
+measured on a shared cloud Linux x86 machine. Run `make results` to get your own.
 
 - **Correct geometry:** tip error about 0.05 mm on a 1 m rod at 5 microstrain noise;
   30 % stiffness loss located within a few mm.
@@ -78,34 +91,109 @@ Run `make results` to get your own.
   930 mm is found in 40/40 trials with tip torque and 2/40 with bending only.
 - **Weak point:** a fiber reading wrong over a short length is either unnoticed or,
   when it reads high, sometimes reported as damage (up to 20/40).
-- **Timing:** on the M6, a median of about 11 microseconds per frame and a worst case
-  of about 30 over 50,000 back-to-back frames. The live viewer, which runs a frame
-  every 33 ms, showed about 37 to 73 in spot readings. On a shared cloud Linux x86
-  machine it was typically 40 to 55, worst case near 1 ms. Zero heap allocations.
-  Neither OS gives a real-time guarantee.
-- **Memory layout depends on the compiler and machine.** On the M6 with Apple clang,
-  struct-of-arrays is only about 4 % faster at 64 segments, and array-of-structs is
-  clearly faster at 4096 and 262144, at both `-O2` and `-O3`. On Linux with GCC,
-  array-of-structs was faster at `-O2` (GCC vectorizes neither loop) and
-  struct-of-arrays won at small sizes at `-O3`.
+- **Timing:** typically 40 to 55 microseconds per frame, worst case near 1 ms on a
+  general-purpose OS, zero heap allocations.
+- **Memory layout depends on the compiler.** At `-O2` array-of-structs is faster
+  (GCC vectorizes neither loop). At `-O3` struct-of-arrays wins at small sizes.
   Try `make clean && make CXXFLAGS=-O3 && ./build/geoedge bench`.
+
+### Drone arm and wing (all simulation; `results/aero.md`, `results/learned_vs_physics_arm.*`, `results/load_filter.md`, `results/remaining_life_sim.*`, `results/pipeline.md`)
+
+- **Platforms.** Arm: 0.30 m hollow CFRP tube, 55 Hz first mode, 100 Hz motor imbalance, thrust steps and gusts.
+  Wing: 1.2 m, stiffness tapering to 35 % (EI) and 45 % (GJ), bend-twist coupling, elliptical lift and a
+  moving load factor. Quasi-static physics, a round spar section; not a certified aeroelastic model.
+- **Wing detector needs three things:** the stiffness profile, the bend-twist coupling and a distributed-load
+  model. With the true profile: 0/20 false alarms, 20/20 found. Without the distributed-load model: 8/20 false
+  alarms. With a flat stiffness profile: 16/20 false alarms. A 15 % error in the taper was tolerated (0/20).
+- **Swapped fibers break everything.** On the arm, swapped fibers move the damage estimate 157 mm and give
+  5/5 false alarms with the physics detector, and neither trained network detects damage either (AUC 0.49 and 0.55).
+- **Learned vs physics (arm).** On the nominal layout: AUC physics 1.000, curvature net 0.999, raw-strain net 0.994.
+  With one fiber's angle off by 10 degrees or a 10 % radius error (a whole bundle clocked by 10 degrees hurt none of them), the physics detector's fixed alarm threshold gives
+  69 % and 36 % false alarms, while the nets stay at 2.5 to 4 %. Both were trained and tested on the same simulator,
+  so this says the nets are less sensitive to *these* simulated layout errors, not that they would be on hardware.
+- **C++ inference.** float32 matches PyTorch to about 1e-5. int8 changes AUC by at most 0.002 and is **not faster** here
+  (it is 4x smaller). About 30 microseconds per frame at `-O2`, about 10 (float32) and 23 (int8) at `-O3 -march=native`
+  on the build machine's cloud CPU.
+- **Error bars.** First-order tip-pose standard deviations agree with 3000-repeat Monte Carlo on the arm and for
+  position on the wing. They **underestimate** the wing's twist-axis orientation (0.30 vs 0.44 mrad).
+- **Load Kalman filter (arm).** Without vibration it roughly halves the load error (e.g. force y 0.38 to 0.13 N) but its
+  error bars under-cover force y (63 % inside a nominal 95 %). With 100 Hz motor vibration its RMSE still improves (force y 0.38 to 0.19 N, after I retuned the process noise on this same
+  simulation) but the force y bars cover only 44 %. The per-frame fit's bars
+  are better calibrated (97 to 98 %). Use the filter for smoothing, not for error bars.
+- **Remaining life (simulated arms, exponential damage growth).** After 100 flight hours the median error in remaining
+  life is 0.9 h on 40 h left. A model that treats the detector's errors as independent gives intervals that are far too
+  narrow; modelling a shared per-arm bias fixes most of that (90 % intervals contain the truth for 96 % of 68 arms at 100 h,
+  92 % of 26 arms at 150 h, and are very wide at 50 h). The growth law is the one used to generate the data, so this
+  checks the statistics, not the physics of real fatigue.
+- **Better models? Not really (`results/model_comparison.md`).** A 3x wider net and training on mixed layout errors
+  left nominal AUC at 0.998 to 0.999 for all four variants; the one-fibre-off case improved a little (small net 0.9964 to
+  0.9998), nominal false alarms did not. Swapped fibers stay undetected by all four (AUC 0.48 to 0.55, 0 % detected).
+  The shipped net stays the small one. The fix for swapped fibers is a fifth fiber or a consistency check, not capacity.
+- **Faster, not different.** Detection is about 30 % cheaper per frame because each segment's normal-equation terms
+  are formed once per frame and only re-weighted in the six IRLS passes (same answers: the 6807 checks still pass).
+  Single thread, 64 segments, p50 on the build VM: whole frame 52 to 43 us at `-O2`, 39 us at `-O3`
+  (`make fast`; `results/benchmark.md`, `results/benchmark_O3.md`). `make fast ARCH="-march=native"` is an option on
+  your own machine (on Apple silicon `ARCH="-mcpu=native"`); measure before trusting it.
+  The edge pipeline now also reports consumer CPU: a spinning consumer takes one core (0.99); with a short backoff
+  it takes 0.31 core and the median latency rises from about 65 to about 180 us.
+- **Pipeline (2 vCPU shared cloud VM).** At 500 Hz, no frame dropped, no heap allocation, median work 66 to 80 microseconds
+  per frame including the network, p99 latency about 0.25 to 0.4 ms, but p99.9 about 1.8 to 2.5 ms and a maximum near 5 ms
+  from the scheduler. A consumer thread that spins takes a full core. Run it on your own machine.
+
+## Cloud layer (simulated fleet on AWS; `docs/CLOUD.md`)
+
+A fleet simulator starts many virtual devices (the same C++ reconstruction and detection), publishes their telemetry over
+MQTT, and Terraform builds the AWS side: IoT Core with a per-device policy, Firehose to Parquet in S3, Glue and Athena,
+IAM, a budget and alarms. GitHub Actions builds, tests, scans and checks it. Locally, `make fleet-demo` runs 20 devices,
+5 with injected damage: all 5 found, no false alarm, median position error 0.8 mm (simulation, one run).
+**The Terraform, Docker image, workflows and MQTT path have not been run**; `docs/CLOUD.md` lists what was and was not checked.
+
+## Real data (Mendeley FBG impact data, run once)
+
+`python3 ml/real_fbg.py 9gv36gk59k-1.zip real_fbg` (needs numpy, pandas, scipy). Outputs: `results/real_fbg_*.csv`, `results/real_fbg_index.png`.
+
+The archive holds raw optical spectra (not the dataset's own damage index): five specimens (three flat panels with about 60 FBGs
+each, two stringers with 12), a pristine recording and one to three recordings after successive impacts, 58 to 89 scans each.
+The script finds each FBG peak, removes the wavelength shift common to all sensors, and takes the RMS of what is left.
+
+- Held-out pristine scans give 0.4 to 0.8 pm RMS. Impact recordings give 14, 16 and 33 pm (FP1, impacts 1 to 3), 14 pm (FP2),
+  8.5, 27 and 55 pm (FP3, impacts 2, 4, 6) and 3.5, 19, 17 pm (S1) and 1.4, 62, 63 pm (S2). Every impact recording is separable from
+  held-out pristine scans (AUC 0.999 to 1.000, all detected at the 95th percentile of the pristine scans), so the ROC is saturated and
+  uninformative about margins. The effect grows with impact number on FP1 and FP3, which is what accumulating damage would do.
+- The first impact on S1 (3.5 pm) and S2 (1.4 pm) is barely above the pristine scatter: those would be the cases to worry about.
+- **Caveats.** Pristine and post-impact files are different sessions (re-connection, tension and temperature may differ), and
+  there is no undamaged control session, so the index mixes damage with anything that changed between sessions. Impact positions
+  are not given, so localisation is untested. FP3 after impact 6 needed wavelength offsets of 1.7 and 0.76 nm (the other recordings
+  needed 0.02 to 0.15 nm), so its peak matching is less certain. This tests damage *detection* on real sensors; these are not
+  four-fiber shape-sensing data, so the shape reconstruction is still untested on real data. No classifier was trained on them
+  (the index already separates everything, and one would only learn the session).
+- Not run: the NASA CFRP fatigue data for remaining life (not attached). `ml/remaining_life.py` runs on simulated histories only.
 
 ## What the tests check
 
 Answers that do not come from this code: a constant-curvature circle, `FL^3/3EI`,
 `wL^4/8EI`, published large-deflection (elastica) values, second-order convergence,
-and zero allocations per frame.
+zero allocations per frame, a beam-theory integral for the elliptical lift, the stiffness taper and coupling, the lock-free
+ring buffer across two threads, the C++ network against PyTorch's output (float32 and int8), the heap-free forward pass, tip error
+bars against Monte Carlo, the Kalman filter, and the arm and wing platforms (healthy: no alarm; 30 % loss: found in the right place;
+wing: false alarms appear without the right profile). 6807 checks pass plain, under ASan/UBSan, and with clang. The networks
+are checked only on the arm; the new Python scripts are not covered by tests.
 
 ## Limitations
 
 - Nothing here has touched real hardware. The simulator is finer than the
   reconstructor and uses the exact fiber length, but both assume the same kind of
   rod, so real accuracy would be far worse.
-- Loads at the tip only; self-weight is not modelled (it caused no false alarms up
-  to 120 N/m in these tests, which is not a guarantee).
-- The healthy rod must be uniform, with a known ratio EI/GJ.
+- The arm sees loads at the tip; the wing detector also fits a uniform and a linear distributed load. Self-weight is in
+  the simulator but not in the arm detector.
+- The healthy structure's stiffness profile (taper, coupling) must be known well; the wing results show what happens if not.
+- The neural detectors were trained on one simulator and have been tested on installed-layout errors from the same simulator,
+  not on other physics, other structures, or real data. The wing has no trained network.
+- Damage growth uses an assumed exponential law; the Kalman filter is overconfident under vibration; int8 gives no speed-up.
+- Latency and jitter were measured on a shared 2-vCPU Linux VM. ARM and float-only builds were not tried (no cross compiler).
 - One damage region is reported. Losses under 10 % are ignored by design.
-- Four fibers for four unknowns: no redundancy to expose a bad sensor.
+- Four fibers for four unknowns: no redundancy to expose a bad sensor. This is the measured weak point: all learned and physics
+  detectors miss or mis-locate damage when two fibers are swapped, and none of them says so.
+- The ROC numbers use the largest per-run score; the production alarm rule (z >= 6 and loss >= 10 %) is stricter, and the Python
+  scoring averages 40 frames where the C++ `LearnedDetector` uses exponential pooling (0.95). Neither changes the ranking, but neither is the same number.
 - Not hard real time, and nothing runs on neuromorphic hardware.
-
- 

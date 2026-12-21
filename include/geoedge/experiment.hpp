@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 
+#include "geoedge/aero.hpp"
 #include "geoedge/damage.hpp"
 #include "geoedge/reconstruct.hpp"
 #include "geoedge/sim.hpp"
@@ -106,6 +107,44 @@ inline RunResult run(const Scene& scene, Flaw flaw, int frames, std::uint64_t se
         out.mean.rms_mm += e.rms_mm / frames;
         out.mean.tip_angle_deg += e.tip_angle_deg / frames;
     }
+    return out;
+}
+
+struct PlatformRun {
+    Errors mean;          // averaged over frames
+    Detection detection;  // at the final frame
+    double score = 0;     // largest z over the beam at the final frame (for ROC curves)
+    double tip_deflection_mm = 0;  // largest true tip displacement from the straight beam seen in the run
+    bool solved = true;
+};
+
+// Simulate `frames` frames of a platform (arm or wing) and run the pipeline on them.
+inline PlatformRun run_platform(const Platform& p, Flaw flaw, int frames, std::uint64_t seed, double t0 = 0.0,
+                                const Stiffness* believed = nullptr) {
+    auto sim = std::make_unique<BeamSim<kN>>(p.scene);
+    auto rec = std::make_unique<Reconstructor<kN>>(p.scene.length, options_for(flaw, p.scene.layout));
+    DetectorConfig cfg = p.detector;
+    auto det = std::make_unique<DamageDetector<kN>>(believed ? *believed : p.scene.stiffness, cfg);
+    det->prepare(*rec);
+    Rng rng(seed);
+    std::array<Strain4, kN> eps{};
+    PlatformRun out;
+    for (int f = 0; f < frames; ++f) {
+        const Load load = platform_load(p, t0 + f * p.frame_period);
+        if (sim->solve(load) < 0) out.solved = false;
+        sim->measure(rng, eps);
+        rec->update(eps);
+        out.detection = det->update(*rec);
+        const Errors e = shape_errors(*sim, *rec);
+        out.mean.tip_mm += e.tip_mm / frames;
+        out.mean.rms_mm += e.rms_mm / frames;
+        out.mean.tip_angle_deg += e.tip_angle_deg / frames;
+        const Vec3 tip = sim->node_position(kN);
+        out.tip_deflection_mm = std::max(out.tip_deflection_mm, 1000 * std::sqrt(tip.x * tip.x + tip.y * tip.y));
+    }
+    double best = 0;
+    for (double z : det->z_profile()) best = std::max(best, z);
+    out.score = best;
     return out;
 }
 

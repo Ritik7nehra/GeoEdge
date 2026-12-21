@@ -8,9 +8,11 @@
 // reconstructed shape, then ask where the measured curvature is larger than the
 // healthy prediction. kappa_measured / kappa_healthy = EI0 / EI.
 //
-// Assumes: tip loading only (no self-weight) and a healthy rod of uniform
-// stiffness with a known EI/GJ ratio. The absolute value of EI does not matter:
-// scaling it just rescales the fitted F and M.
+// Assumes a healthy rod whose stiffness profile (taper, bend-twist coupling) is
+// KNOWN, and loading by a tip force and moment, optionally plus a distributed
+// load (uniform and linearly-varying parts, fixed direction in the world frame)
+// when `distributed_load` is on. The absolute value of EI does not matter:
+// scaling it just rescales the fitted loads.
 #pragma once
 #include <algorithm>
 #include <array>
@@ -21,8 +23,21 @@
 namespace geoedge {
 
 struct Stiffness {
-    double EI = 128.7;  // bending [N m^2]: 16 mm glass-fibre rod, E = 40 GPa
-    double GJ = 28.9;   // torsion [N m^2]
+    double EI = 128.7;  // bending at the root [N m^2]: 16 mm glass-fibre rod, E = 40 GPa
+    double GJ = 28.9;   // torsion at the root [N m^2]
+    double taper_EI = 1.0;  // tip/root ratio of EI, linear in arc length (1 = uniform)
+    double taper_GJ = 1.0;  // tip/root ratio of GJ
+    double coupling = 0.0;  // bend-twist coupling, 0..1 of sqrt(EI*GJ): twist per unit bending moment about x
+                            // (a swept wing twists when it bends)
+
+    // Curvature (kx, ky, kz) per unit moment (mx, my, mz), at arc length s of a beam of length L.
+    Mat3 compliance(double s, double L) const {
+        const double t = L > 0 ? s / L : 0.0;
+        const double ei = EI * (1.0 + (taper_EI - 1.0) * t);
+        const double gj = GJ * (1.0 + (taper_GJ - 1.0) * t);
+        const double c = coupling / std::sqrt(ei * gj);
+        return {{1.0 / ei, 0, c, 0, 1.0 / ei, 0, c, 0, 1.0 / gj}};
+    }
 };
 
 struct DetectorConfig {
@@ -32,6 +47,7 @@ struct DetectorConfig {
     double min_loss = 0.10;     // smallest stiffness loss worth reporting
     double min_z = 6.0;         // and it must be this many standard errors above zero
     int min_frames = 10;        // frames before an alarm is allowed
+    bool distributed_load = false;  // also fit a uniform and a linearly-varying distributed load (wing lift)
 };
 
 struct Detection {
@@ -51,6 +67,7 @@ public:
         den_ = {};
         var_ = {};
         loss_ = {};
+        z_ = {};
         frames_ = 0;
     }
 
@@ -87,12 +104,34 @@ public:
 
     // Estimated stiffness loss along the beam (0 = healthy).
     const std::array<double, N>& loss_profile() const { return loss_; }
+    // Significance (standard errors above a healthy rod) per segment; the largest value is a detection score.
+    const std::array<double, N>& z_profile() const { return z_; }
+    // Covariance of the fitted tip load (F, M) from the last frame's weighted fit: the inverse of its information
+    // matrix, which already contains the per-gauge noise. The axial force is almost unobservable (huge variance).
+    void load_covariance(std::array<std::array<double, 6>, 6>& out) const {
+        const std::size_t n = np_;
+        for (std::size_t col = 0; col < 6; ++col) {
+            RowP y{}, x{};
+            for (std::size_t i = 0; i < n; ++i) {  // L y = e_col
+                double s = i == col ? 1.0 : 0.0;
+                for (std::size_t m = 0; m < i; ++m) s -= chol_[i][m] * y[m];
+                y[i] = s / chol_[i][i];
+            }
+            for (std::size_t i = n; i-- > 0;) {  // L^T x = y
+                double s = y[i];
+                for (std::size_t m = i + 1; m < n; ++m) s -= chol_[m][i] * x[m];
+                x[i] = s / chol_[i][i];
+            }
+            for (std::size_t row = 0; row < 6; ++row) out[row][col] = x[row];
+        }
+    }
     Vec3 fitted_force() const { return {theta_[0], theta_[1], theta_[2]}; }
     Vec3 fitted_moment() const { return {theta_[3], theta_[4], theta_[5]}; }
 
 private:
     static constexpr std::size_t idx(int k) { return static_cast<std::size_t>(k); }
-    using Row6 = std::array<double, 6>;
+    static constexpr std::size_t kMaxP = 12;  // 6 tip-load unknowns + 6 distributed-load unknowns
+    using RowP = std::array<double, kMaxP>;
 
     static void invert3(const double (&C)[3][3], Mat3& out) {
         const double c00 = C[1][1] * C[2][2] - C[1][2] * C[2][1];
@@ -107,7 +146,7 @@ private:
 
     Vec3 predict(int k) const {
         Vec3 out{};
-        for (std::size_t j = 0; j < 6; ++j) {
+        for (std::size_t j = 0; j < np_; ++j) {
             out.x += H_[idx(k)][0][j] * theta_[j];
             out.y += H_[idx(k)][1][j] * theta_[j];
             out.z += H_[idx(k)][2][j] * theta_[j];
@@ -119,43 +158,67 @@ private:
     // healthy model, so they are progressively down-weighted.
     void fit_load(const Reconstructor<N>& r) {
         const Vec3 tip = r.node_position()[N];
-        for (int k = 0; k < N; ++k) {
-            const Vec3 d = tip - r.mid_position()[idx(k)];
+        const double L = r.length(), h = r.segment_length();
+        np_ = cfg_.distributed_load ? 12 : 6;
+        // Suffix sums for the distributed-load lever arms (see header comment).
+        Vec3 s1{}, t1{};
+        double s0 = 0, t0 = 0;
+        for (int k = N - 1; k >= 0; --k) {
+            const Vec3 pm = r.mid_position()[idx(k)];
+            const double wj = r.arc(k) / L;
+            s0 += h;
+            s1 += pm * h;
+            t0 += wj * h;
+            t1 += pm * (wj * h);
             const Mat3 Rt = r.mid_frame()[idx(k)].transpose();
-            // M + d x F = [d]x F + M
-            const Mat3 F = Rt * skew(d);
-            const double inv[3] = {1.0 / k_.EI, 1.0 / k_.EI, 1.0 / k_.GJ};
-            for (int i = 0; i < 3; ++i)
-                for (int j = 0; j < 3; ++j) {
-                    H_[idx(k)][idx(i)][idx(j)] = F(i, j) * inv[i];
-                    H_[idx(k)][idx(i)][idx(j + 3)] = Rt(i, j) * inv[i];
-                }
+            const Mat3 C = k_.compliance(r.arc(k), L);
+            const Vec3 d = tip - pm;
+            // Internal moment (body frame) = Rt * ( M + d x F + A x w0 + B x w1 ); curvature = C * moment.
+            const Mat3 cols[4] = {C * (Rt * skew(d)), C * Rt, C * (Rt * skew(s1 - pm * s0)),
+                                  C * (Rt * skew(t1 - pm * t0))};
+            const std::size_t used = cfg_.distributed_load ? 4 : 2;
+            for (std::size_t b = 0; b < used; ++b)
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j) H_[idx(k)][idx(i)][3 * b + idx(j)] = cols[b](i, j);
         }
+        // H^T W H and H^T W y of each segment do not change between the reweighting iterations (only the segment
+        // weights do), so they are formed once per frame and every iteration is a weighted sum of them.
+        constexpr std::size_t kTri = kMaxP * (kMaxP + 1) / 2;
+        for (int k = 0; k < N; ++k) {
+            const Mat3& W = W_[idx(k)];
+            std::array<RowP, 3> WH{};
+            for (int i = 0; i < 3; ++i)
+                for (std::size_t j = 0; j < np_; ++j)
+                    WH[idx(i)][j] = W(i, 0) * H_[idx(k)][0][j] + W(i, 1) * H_[idx(k)][1][j] + W(i, 2) * H_[idx(k)][2][j];
+            const Vec3 Wy = W * r.curvature()[idx(k)];
+            std::size_t t = 0;
+            for (std::size_t a = 0; a < np_; ++a) {
+                gk_[idx(k)][a] = H_[idx(k)][0][a] * Wy.x + H_[idx(k)][1][a] * Wy.y + H_[idx(k)][2][a] * Wy.z;
+                for (std::size_t b = 0; b <= a; ++b, ++t)
+                    Gk_[idx(k)][t] = H_[idx(k)][0][a] * WH[0][b] + H_[idx(k)][1][a] * WH[1][b] + H_[idx(k)][2][a] * WH[2][b];
+            }
+        }
+        static_assert(kTri == 78, "triangle size");
         std::array<double, N> w;
         w.fill(1.0);
         std::array<double, N> e{}, sorted{};
         for (int iter = 0; iter < 6; ++iter) {
-            std::array<Row6, 6> G{};
-            Row6 g{};
+            std::array<RowP, kMaxP> G{};
+            RowP g{};
             for (int k = 0; k < N; ++k) {
-                const Mat3& W = W_[idx(k)];
-                std::array<Row6, 3> WH{};
-                for (int i = 0; i < 3; ++i)
-                    for (std::size_t j = 0; j < 6; ++j)
-                        WH[idx(i)][j] = W(i, 0) * H_[idx(k)][0][j] + W(i, 1) * H_[idx(k)][1][j] + W(i, 2) * H_[idx(k)][2][j];
-                const Vec3 Wy = W * r.curvature()[idx(k)];
-                for (std::size_t a = 0; a < 6; ++a) {
-                    g[a] += w[idx(k)] * (H_[idx(k)][0][a] * Wy.x + H_[idx(k)][1][a] * Wy.y + H_[idx(k)][2][a] * Wy.z);
-                    for (std::size_t b = 0; b <= a; ++b)
-                        G[a][b] += w[idx(k)] * (H_[idx(k)][0][a] * WH[0][b] + H_[idx(k)][1][a] * WH[1][b] +
-                                                H_[idx(k)][2][a] * WH[2][b]);
+                const double wk = w[idx(k)];
+                std::size_t t = 0;
+                for (std::size_t a = 0; a < np_; ++a) {
+                    g[a] += wk * gk_[idx(k)][a];
+                    for (std::size_t b = 0; b <= a; ++b, ++t) G[a][b] += wk * Gk_[idx(k)][t];
                 }
             }
             // Tiny ridge: the force component along a straight beam is unobservable.
             double tr = 0;
-            for (std::size_t a = 0; a < 6; ++a) tr += G[a][a];
-            for (std::size_t a = 0; a < 6; ++a) G[a][a] += 1e-10 * tr + 1e-12;
+            for (std::size_t a = 0; a < np_; ++a) tr += G[a][a];
+            for (std::size_t a = 0; a < np_; ++a) G[a][a] += (cfg_.distributed_load ? 1e-8 * G[a][a] : 0.0) + 1e-10 * tr + 1e-12;
             cholesky_solve(G, g, theta_);
+            chol_ = G;  // lower triangle now holds the Cholesky factor of the information matrix
 
             for (int k = 0; k < N; ++k) {
                 const Vec3 res = r.curvature()[idx(k)] - predict(k);
@@ -169,24 +232,25 @@ private:
     }
 
     // Uses the lower triangle of G.
-    static void cholesky_solve(std::array<Row6, 6>& G, const Row6& g, Row6& x) {
-        for (std::size_t j = 0; j < 6; ++j) {
+    void cholesky_solve(std::array<RowP, kMaxP>& G, const RowP& g, RowP& x) const {
+        const std::size_t n = np_;
+        for (std::size_t j = 0; j < n; ++j) {
             for (std::size_t m = 0; m < j; ++m) G[j][j] -= G[j][m] * G[j][m];
             G[j][j] = std::sqrt(std::max(G[j][j], 1e-30));
-            for (std::size_t i = j + 1; i < 6; ++i) {
+            for (std::size_t i = j + 1; i < n; ++i) {
                 for (std::size_t m = 0; m < j; ++m) G[i][j] -= G[i][m] * G[j][m];
                 G[i][j] /= G[j][j];
             }
         }
-        Row6 y{};
-        for (std::size_t i = 0; i < 6; ++i) {
+        RowP y{};
+        for (std::size_t i = 0; i < n; ++i) {
             double s = g[i];
             for (std::size_t m = 0; m < i; ++m) s -= G[i][m] * y[m];
             y[i] = s / G[i][i];
         }
-        for (std::size_t i = 6; i-- > 0;) {
+        for (std::size_t i = n; i-- > 0;) {
             double s = y[i];
-            for (std::size_t m = i + 1; m < 6; ++m) s -= G[m][i] * x[m];
+            for (std::size_t m = i + 1; m < n; ++m) s -= G[m][i] * x[m];
             x[i] = s / G[i][i];
         }
     }
@@ -206,6 +270,7 @@ private:
             loss_[idx(k)] = rho > 1.0 ? 1.0 - 1.0 / rho : 0.0;
             z[idx(k)] = observable ? (n - d) / std::sqrt(v) : 0.0;
         }
+        z_ = z;
         Detection out;
         if (frames_ < cfg_.min_frames) return out;
         int best = -1;
@@ -234,9 +299,14 @@ private:
     Stiffness k_;
     DetectorConfig cfg_;
     std::array<Mat3, N> W_{};
-    std::array<std::array<Row6, 3>, N> H_{};
+    std::array<std::array<RowP, 3>, N> H_{};
     std::array<double, N> num_{}, den_{}, var_{}, loss_{};
-    Row6 theta_{};
+    std::array<std::array<double, 78>, N> Gk_{};  // per-segment H^T W H, lower triangle row by row (12 unknowns -> 78)
+    std::array<RowP, N> gk_{};                    // per-segment H^T W y
+    RowP theta_{};
+    std::array<RowP, kMaxP> chol_{};
+    std::size_t np_ = 6;
+    std::array<double, N> z_{};
     int frames_ = 0;
 };
 

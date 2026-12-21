@@ -8,6 +8,15 @@
 5. `sim.hpp`: how the "truth" is produced.
 6. `tests/test_main.cpp`: what has actually been checked.
 
+## Added later (arm, wing, learned detector, filter, pipeline)
+7. `aero.hpp`, then `results/aero.md`: what the arm and wing are and where the physics detector fails.
+8. `nn.hpp` and `ml/train.py`: the 3k-parameter convolutional net and its C++ float32 / int8 forward pass.
+9. `loadfilter.hpp`, `reconstruct.hpp::tip_uncertainty`: error bars and a filter, and where they are overconfident.
+10. `spsc.hpp`, `src/pipeline_cmd.cpp`: the ring buffer and the two-thread pipeline.
+11. `ml/remaining_life.py`: the Bayesian growth fit and why independent-noise intervals are too narrow.
+12. `ml/compare_models.py`, `results/model_comparison.md`: why a bigger net did not help, and why swapped fibers need hardware redundancy.
+13. `damage.hpp::fit_load`: the per-frame normal-equation terms are computed once and only re-weighted in the IRLS passes.
+
 ## Say it in 30 seconds
 "Four strain fibers on a rod. Per segment I solve a 4x4 system for bending and twist,
 chain SE(3) exponentials to get the 3D shape, then fit the unknown tip load and look
@@ -19,6 +28,26 @@ for places that bend more than a healthy rod would. It is simulation only."
 2. **Segment step.** Show that the integral of `exp(s [kappa])` over a segment gives
    the left Jacobian.
 3. **Load fit.** Write `kappa = H(s) theta` and the weighted normal equations.
+
+## More questions to expect
+**Why does the wing detector need a stiffness profile?** The detector compares measured bending with what a healthy structure
+would do; with the wrong profile every taper looks like damage (16/20 false alarms with a flat profile, 0/20 with the true one).
+It is a stated limit, not a solved problem.
+
+**Does the neural net beat the physics?** On two simulated layout errors it raised fewer false alarms at a fixed threshold; on
+swapped fibers both fail. Same simulator for training and testing, so do not claim it generalises.
+
+**Why is int8 not faster?** The network is tiny (about 3k weights, 64 positions); the int8 path adds conversion work and the float
+loop already vectorises. The benefit here is a 4x smaller weight file.
+
+**Are the Kalman error bars right?** No: they under-cover force y, and under 100 Hz vibration they are worse. The per-frame
+fit's bars are the calibrated ones. A random-walk filter cannot follow an oscillation, it smooths it away.
+
+**Why was the remaining-life model first overconfident?** The detector's error is mostly the same for every flight of one arm
+(a per-arm bias, 0.0049 vs 0.0022 per flight), so 10 reports are not 10 independent measurements.
+
+**Why a lock-free ring buffer?** One producer, one consumer: each index has one writer, so acquire/release atomics are enough and
+no frame ever waits on a mutex. Cost: the consumer spins and uses a core.
 
 ## Questions to expect
 **Why a helical fiber?** Parallel fibers change length under twist only at second order.
@@ -45,6 +74,9 @@ rod that is damaged almost everywhere has no healthy reference at all.
 **What breaks on real hardware?** Strain transfer through glue, fiber placement
 tolerance, temperature that varies along the rod, self-weight and side loads,
 interrogator dropouts, and vibration (this model is static).
+
+## Real data, what to say
+The real FBG files show that impact recordings differ from pristine ones by tens of picometres once the common shift is removed. Say that it is a detection check on separate recording sessions with no undamaged control session, not a shape result.
 
 ## Make it yours (pick at least two, commit them yourself)
 1. Add a fifth fiber and use the residual to flag a bad sensor. This fixes the worst

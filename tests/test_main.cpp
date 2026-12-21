@@ -4,9 +4,14 @@
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <thread>
+#include <vector>
 
 #include "geoedge/alloc_count.hpp"
 #include "geoedge/experiment.hpp"
+#include "geoedge/loadfilter.hpp"
+#include "geoedge/nn.hpp"
+#include "geoedge/spsc.hpp"
 
 using namespace geoedge;
 
@@ -259,6 +264,253 @@ static void no_allocation_per_frame() {
     for (int v : mesh->index) CHECK(v >= 0 && v < TubeMesh<64>::kVertices);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Added with the drone-arm / wing work.
+
+static void stiffness_profile() {
+    std::puts("stiffness taper and bend-twist coupling");
+    Stiffness k;
+    k.EI = 25;
+    k.GJ = 9;
+    k.taper_EI = 0.35;
+    k.taper_GJ = 0.45;
+    k.coupling = 0.3;
+    const Mat3 root = k.compliance(0.0, 1.2), mid = k.compliance(0.6, 1.2), tip = k.compliance(1.2, 1.2);
+    CHECK_NEAR(root(0, 0), 1.0 / 25.0, 1e-12);
+    CHECK_NEAR(tip(0, 0), 1.0 / (25.0 * 0.35), 1e-12);
+    CHECK_NEAR(tip(2, 2), 1.0 / (9.0 * 0.45), 1e-12);
+    CHECK_NEAR(mid(0, 0), 1.0 / (25.0 * 0.675), 1e-12);  // linear taper: halfway is the average ratio
+    // Coupling is c / sqrt(EI GJ) at each station and the matrix stays symmetric.
+    CHECK_NEAR(root(0, 2), 0.3 / std::sqrt(25.0 * 9.0), 1e-12);
+    CHECK_NEAR(root(0, 2), root(2, 0), 0.0);
+    CHECK_NEAR(tip(0, 2), 0.3 / std::sqrt(25.0 * 0.35 * 9.0 * 0.45), 1e-12);
+    // Positive definite everywhere: coupling below 1 keeps 1/(ei gj) - c^2 > 0.
+    for (double s : {0.0, 0.3, 0.6, 0.9, 1.2}) {
+        const Mat3 C = k.compliance(s, 1.2);
+        CHECK(C(0, 0) * C(2, 2) - C(0, 2) * C(2, 0) > 0);
+    }
+    Stiffness plain;
+    CHECK_NEAR(plain.compliance(0.7, 1.0)(0, 2), 0.0, 0.0);
+}
+
+// Cantilever under an elliptical distributed lift, small load so the deflection stays small: the simulator must match the
+// double integral of beam theory, y(L) = int (L - s) M(s) / EI ds with M(s) = int_s^L q(u) (u - s) du.
+static void distributed_lift_against_beam_theory() {
+    std::puts("distributed lift against beam theory");
+    Scene sc;
+    const double q0 = 2.0;  // [N/m] at the root
+    auto sim = std::make_unique<BeamSim<64>>(sc);
+    Load load;
+    load.force = {};
+    load.moment = {};
+    load.lift = q0;
+    CHECK(sim->solve(load) >= 0);
+    const int n = 4000;
+    const double L = sc.length, ds = L / n;
+    auto q = [&](double u) { return q0 * std::sqrt(std::max(0.0, 1.0 - (u / L) * (u / L))); };
+    double y = 0;
+    for (int i = 0; i < n; ++i) {
+        const double s = (i + 0.5) * ds;
+        double M = 0;
+        for (int j = i; j < n; ++j) {
+            const double u = (j + 0.5) * ds;
+            M += q(u) * (u - s) * ds;
+        }
+        y += (L - s) * M / sc.stiffness.EI * ds;
+    }
+    const double tip_y = sim->node_position(64).y;
+    CHECK(y > 1e-4 && y < 0.01 * L);
+    CHECK_NEAR(tip_y, y, 0.01 * y);
+    // Lift along y, no torque and no coupling -> nothing moves sideways in x.
+    CHECK_NEAR(sim->node_position(64).x, 0.0, 1e-9);  // the beam runs along z; y is the lift direction
+    // Self-weight is the same load with the opposite sign and a uniform profile: it must pull the tip the other way.
+    Scene sw;
+    sw.self_weight = 4.0;
+    auto sim2 = std::make_unique<BeamSim<64>>(sw);
+    Load none;
+    none.force = {};
+    none.moment = {};
+    CHECK(sim2->solve(none) >= 0);
+    CHECK_NEAR(sim2->node_position(64).y, -4.0 * L * L * L * L / (8.0 * sw.stiffness.EI), 0.01 * 4.0 * L * L * L * L / (8.0 * sw.stiffness.EI));
+}
+
+static void ring_buffer() {
+    std::puts("lock-free ring buffer");
+    SpscRing<int, 8> r;
+    int v = -1;
+    CHECK(!r.try_pop(v));
+    for (int i = 0; i < 8; ++i) CHECK(r.try_push(i));
+    CHECK(!r.try_push(99));  // full
+    for (int i = 0; i < 8; ++i) {
+        CHECK(r.try_pop(v));
+        CHECK(v == i);
+    }
+    CHECK(!r.try_pop(v));
+    // Two threads, a million items through a ring of 64: every item arrives once, in order.
+    auto ring = std::make_unique<SpscRing<long, 64>>();
+    const long total = 1000000;
+    long bad = 0, got = 0;
+    std::thread prod([&] {
+        for (long i = 0; i < total; ++i)
+            while (!ring->try_push(i)) {}
+    });
+    long x = 0;
+    while (got < total) {
+        if (ring->try_pop(x)) {
+            if (x != got) ++bad;
+            ++got;
+        }
+    }
+    prod.join();
+    CHECK(bad == 0);
+    CHECK(got == total);
+}
+
+static void network_matches_pytorch() {
+    std::puts("network in C++ against PyTorch");
+    for (const char* name : {"arm_curv", "arm_raw"}) {
+        SegNet<64> net;
+        const std::string base = std::string("models/") + name;
+        const std::string err = net.load(base + ".gemodel");
+        if (!err.empty()) {
+            std::printf("  skipped (%s)\n", err.c_str());
+            return;
+        }
+        std::FILE* f = std::fopen((base + "_vector.bin").c_str(), "rb");
+        CHECK(f != nullptr);
+        if (!f) return;
+        std::vector<float> x(static_cast<std::size_t>(net.input_channels() * 64)), want(64), got(64);
+        CHECK(std::fread(x.data(), 4, x.size(), f) == x.size());
+        CHECK(std::fread(want.data(), 4, want.size(), f) == want.size());
+        std::fclose(f);
+        net.forward(x.data(), got.data());
+        float worst = 0, worst_q = 0, scale = 0;
+        for (int i = 0; i < 64; ++i) {
+            worst = std::max(worst, std::abs(got[static_cast<std::size_t>(i)] - want[static_cast<std::size_t>(i)]));
+            scale = std::max(scale, std::abs(want[static_cast<std::size_t>(i)]));
+        }
+        CHECK(worst < 1e-4f);
+        std::vector<float> gq(64);
+        net.forward_int8(x.data(), gq.data());
+        for (int i = 0; i < 64; ++i) worst_q = std::max(worst_q, std::abs(gq[static_cast<std::size_t>(i)] - want[static_cast<std::size_t>(i)]));
+        std::printf("  %s: float32 max diff %.2g, int8 max diff %.3g (largest logit %.2f)\n", name, static_cast<double>(worst),
+                    static_cast<double>(worst_q), static_cast<double>(scale));
+        CHECK(worst_q < 0.1f * std::max(1.0f, scale));  // 8-bit rounding may move a logit, not change the picture
+        // The forward pass must not touch the heap.
+        const unsigned long long before = allocation_count();
+        for (int i = 0; i < 100; ++i) {
+            net.forward(x.data(), got.data());
+            net.forward_int8(x.data(), gq.data());
+        }
+        CHECK(allocation_count() == before);
+    }
+}
+
+// Predicted pose error bars against a Monte Carlo of the same reconstruction with noisy strain.
+static void tip_uncertainty_monte_carlo() {
+    std::puts("tip position error bars against Monte Carlo");
+    Scene sc;
+    sc.noise_sigma = 5e-6;
+    auto sim = std::make_unique<BeamSim<64>>(sc);
+    auto rec = std::make_unique<Reconstructor<64>>(sc.length, ReconstructOptions{});
+    Load load;
+    CHECK(sim->solve(load) >= 0);
+    Rng rng(5);
+    const int reps = 2000;
+    double sx = 0, sxx = 0, sy = 0, syy = 0;
+    for (int r = 0; r < reps; ++r) {
+        std::array<Strain4, 64> eps{};
+        sim->measure(rng, eps);
+        rec->update(eps);
+        const Vec3 p = rec->node_position()[64];
+        sx += p.x;
+        sxx += p.x * p.x;
+        sy += p.y;
+        syy += p.y * p.y;
+    }
+    const double vx = sxx / reps - (sx / reps) * (sx / reps), vy = syy / reps - (sy / reps) * (sy / reps);
+    const auto u = rec->tip_uncertainty(sc.noise_sigma);
+    CHECK_NEAR(std::sqrt(vx), std::sqrt(u.position(0, 0)), 0.1 * std::sqrt(u.position(0, 0)));
+    CHECK_NEAR(std::sqrt(vy), std::sqrt(u.position(1, 1)), 0.1 * std::sqrt(u.position(1, 1)));
+    CHECK(u.position(0, 0) > 0 && u.position(1, 1) > 0);
+}
+
+static void load_filter() {
+    std::puts("Kalman filter on the load");
+    LoadFilter kf(0.02, 0.002);
+    LoadFilter::V6 truth{1.0, -2.0, 0.0, 0.05, -0.03, 0.01}, z{};
+    LoadFilter::M6 R{};
+    const double sig_f = 0.4, sig_m = 0.02;
+    for (std::size_t i = 0; i < 6; ++i) R[i][i] = (i < 3 ? sig_f * sig_f : sig_m * sig_m);
+    Rng rng(11);
+    for (int k = 0; k < 400; ++k) {
+        for (std::size_t i = 0; i < 6; ++i) z[i] = truth[i] + rng.gauss() * (i < 3 ? sig_f : sig_m);
+        kf.update(z, R);
+    }
+    for (int i = 0; i < 6; ++i) {
+        CHECK(std::abs(kf.estimate()[static_cast<std::size_t>(i)] - truth[static_cast<std::size_t>(i)]) < 4 * kf.sigma(i));
+        CHECK(kf.sigma(i) < (i < 3 ? sig_f : sig_m) * 0.5);  // averaging many frames beats a single one
+    }
+    kf.reset();
+    CHECK(kf.steps() == 0);
+}
+
+static void aero_platforms() {
+    std::puts("drone arm and wing platforms");
+    const Platform arm = arm_platform(), wing = wing_platform();
+    const double f1 = first_mode_hz(arm.scene.stiffness.EI, arm.scene.length, arm.mass_per_length, arm.tip_mass);
+    CHECK(f1 > 40 && f1 < 80);  // the 100 Hz motor sits above the first mode
+    CHECK(arm.frame_period == 0.002);
+    // The load history is finite and changes with time.
+    double lo = 1e30, hi = -1e30;
+    for (int i = 0; i < 500; ++i) {
+        const Load l = platform_load(arm, i * arm.frame_period);
+        CHECK(std::isfinite(l.force.x) && std::isfinite(l.force.y) && std::isfinite(l.moment.z));
+        lo = std::min(lo, l.force.y);
+        hi = std::max(hi, l.force.y);
+    }
+    CHECK(hi - lo > 0.1);
+    // Healthy platforms raise no alarm; a 30 % stiffness loss is found where it was put.
+    for (const Platform* p : {&arm, &wing}) {
+        Platform healthy = *p;
+        healthy.scene.damage.severity = 0;
+        const PlatformRun h = run_platform(healthy, Flaw::None, 200, 3);
+        CHECK(h.solved);
+        CHECK(!h.detection.found);
+        Platform hurt = *p;
+        hurt.scene.damage = {0.5 * p->scene.length, 0.08 * p->scene.length, 0.3};
+        const PlatformRun d = run_platform(hurt, Flaw::None, 200, 4);
+        CHECK(d.detection.found);
+        CHECK_NEAR(d.detection.position, 0.5 * p->scene.length, 0.03 * p->scene.length);
+        CHECK_NEAR(d.detection.loss, 0.3, 0.1);
+    }
+    // The wing bends a lot (its deflection is the point of the test): more than 5 % of its span.
+    Platform w = wing;
+    w.scene.damage.severity = 0;
+    CHECK(run_platform(w, Flaw::None, 50, 1).tip_deflection_mm > 0.05 * 1000 * w.scene.length);
+}
+
+// Hard case the project is honest about: with the wrong stiffness profile the wing detector raises false alarms.
+static void wing_profile_limit() {
+    std::puts("wing detector needs the right stiffness profile and the distributed-load model");
+    Platform w = wing_platform();
+    w.scene.damage.severity = 0;
+    int alarms_right = 0, alarms_flat = 0, alarms_noload = 0;
+    for (int seed = 1; seed <= 6; ++seed) {
+        alarms_right += run_platform(w, Flaw::None, 200, static_cast<std::uint64_t>(seed)).detection.found;
+        Stiffness flat = w.scene.stiffness;
+        flat.taper_EI = flat.taper_GJ = 1.0;
+        flat.coupling = 0.0;
+        alarms_flat += run_platform(w, Flaw::None, 200, static_cast<std::uint64_t>(seed), 0.0, &flat).detection.found;
+        Platform nl = w;
+        nl.detector.distributed_load = false;
+        alarms_noload += run_platform(nl, Flaw::None, 200, static_cast<std::uint64_t>(seed)).detection.found;
+    }
+    CHECK(alarms_right == 0);
+    CHECK(alarms_flat > 0);
+    CHECK(alarms_noload > 0);
+}
+
 int main() {
     rotations();
     fiber_model();
@@ -272,6 +524,14 @@ int main() {
     stiffness_scale_does_not_matter();
     temperature();
     no_allocation_per_frame();
+    stiffness_profile();
+    distributed_lift_against_beam_theory();
+    ring_buffer();
+    network_matches_pytorch();
+    tip_uncertainty_monte_carlo();
+    load_filter();
+    aero_platforms();
+    wing_profile_limit();
     std::printf("\n%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

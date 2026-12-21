@@ -80,6 +80,39 @@ public:
     double length() const { return length_; }
     double arc(int k) const { return (k + 0.5) * h_ + opt_.station_offset; }  // believed position of gauge k
 
+    // Covariance of the reconstructed tip pose caused by independent strain noise of standard deviation
+    // `sigma` on every gauge, to first order in the noise. Both in the world frame: position [m^2], orientation [rad^2].
+    //
+    // A small error d(phi) = h * d(kappa) in segment k turns everything beyond it by w = Rm_k d(phi) about that
+    // segment's midpoint, which moves the tip by w x (p_tip - pm_k) and turns it by w. Segments are independent.
+    struct TipUncertainty {
+        Mat3 position{}, orientation{};
+    };
+    TipUncertainty tip_uncertainty(double sigma) const {
+        TipUncertainty out;
+        const Vec3 tip = p_[N];
+        for (int k = 0; k < N; ++k) {
+            const Mat4& B = B_[idx(k)];
+            Mat3 C;  // covariance of kappa_k
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) {
+                    double sum = 0;
+                    for (std::size_t c = 0; c < 4; ++c) sum += B[static_cast<std::size_t>(i + 1)][c] * B[static_cast<std::size_t>(j + 1)][c];
+                    C(i, j) = sum * sigma * sigma * h_ * h_;
+                }
+            if (!opt_.use_twist) C(2, 2) = 0.0;
+            const Mat3& R = Rm_[idx(k)];
+            const Mat3 Cw = R * C * R.transpose();  // covariance of the world-frame rotation w
+            const Mat3 A = skew(tip - pm_[idx(k)]);  // w x d = -[d]x w
+            const Mat3 Cp = A * Cw * A.transpose();
+            for (std::size_t m = 0; m < 9; ++m) {
+                out.orientation.m[m] += Cw.m[m];
+                out.position.m[m] += Cp.m[m];
+            }
+        }
+        return out;
+    }
+
 private:
     static constexpr std::size_t idx(int k) { return static_cast<std::size_t>(k); }
 

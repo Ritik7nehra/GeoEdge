@@ -1,0 +1,10 @@
+build
+results
+certs
+.git
+.github
+**/__pycache__
+*.zip
+*.tfstate*
+**/.terraform
+*.tfvars

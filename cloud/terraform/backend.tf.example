@@ -1,0 +1,10 @@
+# Copy to backend.tf after running ../bootstrap. Native S3 locking needs Terraform 1.10 or newer.
+terraform {
+  backend "s3" {
+    bucket       = "REPLACE-with-bootstrap-output-state_bucket"
+    key          = "geoedge/dev/terraform.tfstate"
+    region       = "us-east-2"
+    encrypt      = true
+    use_lockfile = true
+  }
+}
