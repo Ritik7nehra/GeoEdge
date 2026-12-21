@@ -6,7 +6,7 @@
 # None of this has been run: this machine had no Docker.
 services:
   broker:
-    image: eclipse-mosquitto:2
+    image: eclipse-mosquitto:2.0.23     # not :2 (2.1.4): see k8s/base/broker.yaml
     volumes:
       - ./cloud/local/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
     ports:

@@ -95,6 +95,13 @@ class K8sStatic(unittest.TestCase):
         cm = next(d for d in load_yaml_docs(BASE / "broker.yaml") if d and d.get("kind") == "ConfigMap")
         self.assertIn("mosquitto.conf", cm["data"])
 
+    def test_the_broker_image_is_pinned_to_a_version_that_was_checked(self):
+        # `eclipse-mosquitto:2` moved to 2.1.4, whose broker could not open any config file in the kind runs.
+        broker = next(d for _, d in workloads() if d["metadata"]["name"] == "broker")
+        image = broker["spec"]["template"]["spec"]["containers"][0]["image"]
+        self.assertRegex(image, r"^eclipse-mosquitto:2\.0\.\d+$")
+        self.assertIn(image, (ROOT / "docker-compose.yml").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
