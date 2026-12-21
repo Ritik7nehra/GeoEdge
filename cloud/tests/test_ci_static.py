@@ -43,6 +43,14 @@ class CiStatic(unittest.TestCase):
         self.assertLess(ns, dry)
         self.assertIn("name: geoedge", read(ROOT / "k8s/base/namespace.yaml"))
 
+    def test_the_kind_job_removes_the_runners_apparmor_profile_for_mosquitto_before_the_cluster_starts(self):
+        # Ubuntu 26.04 runners enforce a "mosquitto" AppArmor profile that denies reading any config outside /etc/mosquitto,
+        # so the broker pod died with "Unable to open config file" (kernel log: apparmor="DENIED" profile="mosquitto")
+        wf = read(WF / "k8s.yml")
+        remove = wf.index("/sys/kernel/security/apparmor/.remove")
+        self.assertLess(remove, wf.index("helm/kind-action"))
+        self.assertLess(remove, wf.index("kubectl apply -k k8s/overlays/local"))
+
 
 if __name__ == "__main__":
     unittest.main()

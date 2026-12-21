@@ -78,25 +78,20 @@ class K8sStatic(unittest.TestCase):
         self.assertIn("ACCOUNT_ID", aws)               # a placeholder, not somebody's account number
         self.assertNotRegex(aws, r"\b\d{12}\b")
 
-    def test_the_broker_reads_a_copy_of_its_config_that_it_owns_and_can_find(self):
-        # The first kind runs crash-looped with "Unable to open config file" on the ConfigMap path, whether mounted as a directory
-        # or as one subPath file. The broker now copies the file to a writable emptyDir and reads the copy; the test keeps the
-        # pieces consistent (a mismatch would only show up as a crash loop in kind).
+    def test_the_broker_config_comes_from_the_configmap_mounted_where_the_image_looks(self):
+        # the image starts `mosquitto -c /mosquitto/config/mosquitto.conf`; the ConfigMap must provide exactly that file
         broker = next(d for _, d in workloads() if d["metadata"]["name"] == "broker")
-        spec = broker["spec"]["template"]["spec"]
-        c = spec["containers"][0]
-        script = "\n".join(c["args"])
-        mounts = {m["name"]: m["mountPath"] for m in c["volumeMounts"]}
-        self.assertEqual(mounts["tmp"], "/tmp")
-        self.assertIn(f"cp {mounts['config']}/mosquitto.conf /tmp/mosquitto.conf", script)
-        self.assertIn("exec mosquitto -c /tmp/mosquitto.conf", script)
-        self.assertTrue(c["securityContext"]["readOnlyRootFilesystem"])           # which is why /tmp must be an emptyDir
-        self.assertIn({"name": "tmp", "emptyDir": {}}, spec["volumes"])
+        c = broker["spec"]["template"]["spec"]["containers"][0]
+        self.assertNotIn("command", c)
+        mounts = {m["name"]: m for m in c["volumeMounts"]}
+        self.assertEqual(mounts["config"]["mountPath"], "/mosquitto/config")
+        self.assertTrue(mounts["config"]["readOnly"])
         cm = next(d for d in load_yaml_docs(BASE / "broker.yaml") if d and d.get("kind") == "ConfigMap")
-        self.assertIn("mosquitto.conf", cm["data"])
+        self.assertEqual(set(cm["data"]), {"mosquitto.conf"})
+        self.assertIn("listener 1883", cm["data"]["mosquitto.conf"])
 
     def test_the_broker_image_is_pinned_to_a_version_that_was_checked(self):
-        # `eclipse-mosquitto:2` moved to 2.1.4, whose broker could not open any config file in the kind runs.
+        # not the floating `:2`, so a run is repeatable (2.0.23 and 2.1.4 behaved the same in kind: see docs/KUBERNETES.md)
         broker = next(d for _, d in workloads() if d["metadata"]["name"] == "broker")
         image = broker["spec"]["template"]["spec"]["containers"][0]["image"]
         self.assertRegex(image, r"^eclipse-mosquitto:2\.0\.\d+$")

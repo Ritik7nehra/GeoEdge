@@ -33,8 +33,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: mosquitto
-          # Pinned to 2.0.x on purpose: with eclipse-mosquitto:2 (2.1.4) every `-c <file>` failed in kind with "Unable to open
-          # config file", even for the image's own config, while the same binary started fine without -c. Cause unknown.
+          # Pinned for repeatable runs. NOT a fix: kind's failure to open any config file was the Ubuntu runner's AppArmor
+          # profile for /usr/sbin/mosquitto, not the version (2.0.23 and 2.1.4 failed the same way); see docs/KUBERNETES.md.
           image: eclipse-mosquitto:2.0.23
           ports:
             - name: mqtt
@@ -60,32 +60,10 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-          # The ConfigMap is mounted read-only elsewhere and copied to a file this user owns, then Mosquitto reads the copy.
-          # (The first kind runs showed "Unable to open config file" for the ConfigMap path itself, mounted as a directory and as a
-          # single subPath file; the printed id and listing say why, if it recurs.)
-          command: ["sh", "-c"]
-          args:
-            - |
-              echo "uid=$(id -u) gid=$(id -g)"; ls -lan /mosquitto-src
-              cp /mosquitto-src/mosquitto.conf /tmp/mosquitto.conf || exit 1
-              # DIAGNOSTIC (remove once the broker starts): what differs between a file Mosquitto can open and one it cannot
-              ls -lan /tmp /mosquitto/config; cat /proc/self/attr/current 2>&1 || true; grep -E 'Seccomp|NoNewPrivs|CapEff' /proc/self/status
-              for c in /tmp/mosquitto.conf /mosquitto/config/mosquitto.conf; do echo "--- try -c $c"; timeout 2 mosquitto -c "$c" 2>&1 | head -4; done
-              echo "--- try without -c"; timeout 2 mosquitto 2>&1 | head -4
-              echo "--- limits"; ulimit -n; ulimit -v; cat /sys/fs/cgroup/memory.max 2>&1
-              echo "--- can the shell read the copy"; head -2 /tmp/mosquitto.conf
-              echo "--- another Mosquitto program (same libc) reading the same file"; timeout 3 mosquitto_pub -h 127.0.0.1 -p 1 -t t -f /tmp/mosquitto.conf 2>&1 | head -3
-              echo "--- try -c /dev/null"; timeout 2 mosquitto -c /dev/null 2>&1 | head -3
-              echo "--- try -c with a relative path"; (cd /tmp && timeout 2 mosquitto -c mosquitto.conf 2>&1 | head -3)
-              echo "--- libraries"; ldd /usr/sbin/mosquitto 2>&1 | head -12
-              echo "--- starting for real"
-              exec mosquitto -c /tmp/mosquitto.conf
           volumeMounts:
             - name: config
-              mountPath: /mosquitto-src
+              mountPath: /mosquitto/config
               readOnly: true
-            - name: tmp
-              mountPath: /tmp
             - name: data
               mountPath: /mosquitto/data
       volumes:
@@ -93,8 +71,6 @@ spec:
           configMap:
             name: mosquitto-config
         - name: data
-          emptyDir: {}
-        - name: tmp
           emptyDir: {}
 ---
 apiVersion: v1
