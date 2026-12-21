@@ -42,3 +42,39 @@ jobs:
         run: |
           docker run --rm --user 0 --read-only --cap-drop ALL --security-opt no-new-privileges -v "$PWD/conf:/c:ro" \
             eclipse-mosquitto:2.0.23 timeout 3 mosquitto -c /c/mosquitto.conf 2>&1 | head -4
+
+  kind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: dbg
+      - name: Reproduce in a kind pod with the RuntimeDefault seccomp profile, with strace
+        continue-on-error: true
+        run: |
+          kubectl version | head -3; docker exec dbg-control-plane containerd --version; docker exec dbg-control-plane crictl version | head -4
+          cat <<'YAML' | kubectl apply -f -
+          apiVersion: v1
+          kind: Pod
+          metadata: {name: dbg}
+          spec:
+            restartPolicy: Never
+            securityContext:
+              seccompProfile: {type: RuntimeDefault}
+            containers:
+              - name: m
+                image: eclipse-mosquitto:2.0.23
+                securityContext:
+                  capabilities: {add: [SYS_PTRACE]}
+                command: ["sh", "-c"]
+                args:
+                  - |
+                    printf 'listener 1883\nallow_anonymous true\npersistence false\n' > /tmp/m.conf; chmod 644 /tmp/m.conf
+                    echo "--- as root, no strace"; timeout 2 mosquitto -c /tmp/m.conf 2>&1 | head -3
+                    echo "--- as mosquitto, no strace"; su -s /bin/sh mosquitto -c "timeout 2 mosquitto -c /tmp/m.conf" 2>&1 | head -3
+                    apk add -q strace >/dev/null 2>&1 || echo "apk add failed"
+                    echo "--- as mosquitto, strace"; su -s /bin/sh mosquitto -c "strace -f -o /tmp/t.log timeout 3 mosquitto -c /tmp/m.conf" 2>&1 | head -3
+                    grep -nE "m.conf|fstat|= -1 E(PERM|ACCES|NOSYS|OVERFLOW|INVAL)" /tmp/t.log | grep -v "ld-musl\|/lib/\|/usr/local/lib" | head -40
+          YAML
+          kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/dbg --timeout=120s || true
+          kubectl logs dbg
