@@ -162,8 +162,8 @@ complete it. The devices are simulated; **nothing has been deployed to AWS**.
 | Alert lifecycle: 20 damaging messages give 1 alert and 1 e-mail | **Verified against fakes**; not DynamoDB, not AWS | `cloud/tests/test_alertstore.py`, `scripts/drills/alert_storm.py`, `docs/ALERTS.md` |
 | Terraform: fmt, validate, plan-time tests | **Verified** locally (OpenTofu, mocked provider) | `docs/evidence/local-checks.md` |
 | Terraform plan / apply, IoT, Firehose, Lambda, API on AWS | **Not run** | `docs/CLOUD.md` status table |
-| Docker image, Compose, Prometheus, Grafana, kind | **Written, not run** (no Docker here) | `Dockerfile`, `observability/`, `k8s/` |
-| GitHub Actions workflows | **Written; had never been run** when this was written (see the Actions tab for the first runs). The deploy workflow is manual | `.github/workflows/*.yml` |
+| Docker image, kind | **Run in GitHub Actions, not on this Mac**: the image builds and runs, and the broker, the fleet and a 20-device backfill start on a throwaway kind cluster and pass the smoke test. Compose and Grafana: **not run**. Prometheus rules: checked with `promtool` in CI | `Dockerfile`, `observability/`, `k8s/` |
+| GitHub Actions workflows | **Run:** `geoedge-ci`, `geoedge-k8s` and `pages` pass on the latest commit (see the Actions tab). The first runs failed four ways, all fixed (`docs/KUBERNETES.md`). The deploy workflow is manual and has **not** run | `.github/workflows/*.yml` |
 | Data-quality checks (`make data-quality`) | **Verified** on the local lake layout | `docs/DATA.md`, `cloud/tests/test_data_quality.py` |
 | dbt models, Iceberg compaction | **Written, not run** | `data/dbt/`, `cloud/athena/compaction.sql` |
 | Fifth fiber | **Simulation, one cross-section only** | `docs/FIFTH_FIBER.md`, `results/fifth_fiber.md` |

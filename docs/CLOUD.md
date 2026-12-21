@@ -144,10 +144,11 @@ terraform -chdir=cloud/terraform destroy -var-file=envs/dev.tfvars
 | `terraform test` (plan-time, mocked provider) | Run: variable validation, the kill switch, rule SQL text, per-prefix lake expiry, saved queries. No AWS involved |
 | `terraform plan`, `apply` | **Not run.** No AWS account was used. IAM conditions (boundary), IoT rule SQL, the DynamoDB IoT action, Firehose Parquet conversion, event source mapping and Athena queries are untested against AWS |
 | Lambda packages | Built; byte-identical on a second build. **Not deployed**; the handlers were not run on the Lambda runtime |
-| Docker image, `docker compose`, Prometheus, Grafana | **Not run.** No Docker daemon on this machine |
-| Kubernetes manifests | Static checks only. **No cluster** (kind was not available); `kubectl apply` never ran |
+| Docker image | Built and run in CI (3 devices, 5 messages), **not on this machine** (no Docker daemon) |
+| `docker compose`, Prometheus server, Grafana | **Not run** (the Prometheus rules are checked with `promtool` in CI) |
+| Kubernetes manifests | Static checks, and a throwaway kind cluster **in GitHub Actions** (the broker, the fleet and the backfill start; the fleet publishes with no new errors). Not on this machine. The first runs found the runner's AppArmor profile blocking Mosquitto: `docs/KUBERNETES.md` |
 | MQTT publishing to a broker or IoT Core | **Not run.** The MQTT sink was tested with a fake client; paho-mqtt is not installed here |
-| GitHub Actions workflows | YAML parses; **had never been executed** when this was written (check the Actions tab). Actions are pinned by tag; pin by commit SHA for production use |
+| GitHub Actions workflows | `geoedge-ci` (C++ build and tests on Linux and macOS, sanitizers, fleet and Lambda tests, `terraform fmt`/`validate`/`test` with HashiCorp Terraform, image build and run, Trivy report-only, promtool), `geoedge-k8s` and `pages` pass. The manual deploy workflow has **not** run. Actions are pinned by tag except Trivy (by commit); pin the rest by commit SHA for production use |
 | Alert latency, cost, throughput on AWS | **Not measured** |
 | Data-quality checks on the local lake layout | Run: pass on a fresh 20-device lake; 14 tests inject each defect (`data/dq/check_lake.py`, `docs/DATA.md`) |
 | dbt models, Iceberg compaction SQL | **Written, not run.** Only text checks against the Glue schema (`test_dbt_static.py`). Scan bytes before and after compaction are **not measured** |
