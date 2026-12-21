@@ -1,0 +1,50 @@
+name: pages
+
+# Builds the 3D viewer as WebAssembly (the same C++ as `geoedge serve`) and publishes it with GitHub Pages, so it stays online
+# without a server: https://<owner>.github.io/<repo>/. Needs Settings > Pages > Source = "GitHub Actions" (docs/HOSTING.md).
+on:
+  push:
+    branches: [main]
+    paths: ["web/**", "src/wasm_viewer.cpp", "include/**", "scripts/build_site.sh", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  EMSDK_VERSION: "7.0.5"      # the Emscripten the site was built and tested with locally
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          "$HOME/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$HOME/emsdk/emsdk" activate "$EMSDK_VERSION"
+      - name: Build the site
+        run: |
+          . "$HOME/emsdk/emsdk_env.sh"
+          sh scripts/build_site.sh
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

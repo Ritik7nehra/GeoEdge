@@ -77,6 +77,10 @@ data-quality: build/geoedge
 	python3 cloud/fleet/fleet.py --devices 20 --damaged 0.25 --messages 30 --sink dir:build/lake_dq --seed 3 > /dev/null
 	python3 data/dq/check_lake.py build/lake_dq
 
+# The public viewer in build/site/ (C++ compiled to WebAssembly; needs Emscripten, see docs/HOSTING.md)
+site:
+	sh scripts/build_site.sh
+
 # Re-measures bench and pipeline on this machine into docs/evidence/benchmarks-local.md (scratch folder; results/ is untouched)
 bench-local: build/geoedge
 	sh scripts/measure_local.sh
@@ -84,4 +88,4 @@ bench-local: build/geoedge
 clean:
 	rm -rf build
 
-.PHONY: all test serve results sanitize clean fast fast-bench cloud-test fleet-demo lambda-zip evidence fifth-fiber bench-local data-quality
+.PHONY: all test serve results sanitize clean fast fast-bench cloud-test fleet-demo lambda-zip evidence fifth-fiber bench-local data-quality site

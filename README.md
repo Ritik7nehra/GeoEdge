@@ -9,6 +9,9 @@ The C++ core has no third-party libraries and no heap allocation in the per-fram
 Python (PyTorch) is used only to train the neural detector and to analyse results.
 Everything above is simulation except the one real-data analysis described under "Real data".
 
+**Live demo: <https://ritik7nehra.github.io/GeoEdge/>**: the same C++ compiled to WebAssembly, running in your browser, simulated data
+(`docs/HOSTING.md`).
+
 ![viewer](docs/viewer.png)
 
 ## Run it (macOS or Linux)

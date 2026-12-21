@@ -54,6 +54,7 @@
         <h1>GeoEdge</h1>
         <p>Four fiber strain readings &rarr; 3D shape &rarr; damage location</p>
         <p class="hint">Drag to rotate, scroll to zoom. Rod drawn 3&times; thicker than it is.</p>
+        <p class="hint" id="modeNote"></p>
       </div>
       <div class="legend">
         <span><i class="sw" style="background:#7f93ad"></i>reconstructed, healthy</span>
@@ -111,8 +112,22 @@
 'use strict';
 const $ = id => document.getElementById(id);
 
+// ---------- backend ----------
+// Where the frames come from: `geoedge serve` on this machine (default), or the same C++ compiled to WebAssembly and run in
+// this page (web/geoedge-wasm.js sets window.geoedgeBackend before this script runs; see docs/HOSTING.md).
+const serverBackend = {
+  set(query) { fetch(`/set?${query}`).catch(() => {}); },
+  async start(h) {
+    h.onMesh(await fetch('/mesh').then(r => r.json()));
+    const es = new EventSource('/events');
+    es.onmessage = e => h.onFrame(JSON.parse(e.data));
+    es.onerror = () => h.onError('Lost connection to geoedge serve');
+  },
+};
+const backend = window.geoedgeBackend || serverBackend;
+
 // ---------- controls ----------
-function send(id, v) { fetch(`/set?${id}=${v}`).catch(() => {}); }
+function send(id, v) { backend.set(`${id}=${v}`); }
 function readout(el) {
   if (el.type !== 'range') return;
   const out = el.previousElementSibling.querySelector('output');
@@ -138,7 +153,7 @@ syncManual();
 // Make the server match the page after a reload.
 function pushAll() {
   const q = controls.map(id => `${id}=${$(id).value}`).join('&');
-  fetch(`/set?${q}&autoload=${$('autoload').checked ? 1 : 0}`).catch(() => {});
+  backend.set(`${q}&autoload=${$('autoload').checked ? 1 : 0}`);
 }
 
 // ---------- WebGL ----------
@@ -385,13 +400,8 @@ function loop() {
   }
   requestAnimationFrame(loop);
 }
-fetch('/mesh').then(r => r.json()).then(m => {
-  meshInfo = m;
-  pushAll();
-  const es = new EventSource('/events');
-  es.onmessage = e => onFrame(JSON.parse(e.data));
-  es.onerror = () => { $('status').className = 'status'; $('status').textContent = 'Lost connection to geoedge serve'; };
-});
+function fail(message) { $('status').className = 'status'; $('status').textContent = message; }
+backend.start({ onMesh: m => { meshInfo = m; pushAll(); }, onFrame, onError: fail }).catch(e => fail('Could not start: ' + e.message));
 render();
 loop();
 </script>
