@@ -78,14 +78,22 @@ class K8sStatic(unittest.TestCase):
         self.assertIn("ACCOUNT_ID", aws)               # a placeholder, not somebody's account number
         self.assertNotRegex(aws, r"\b\d{12}\b")
 
-    def test_the_broker_config_is_mounted_as_a_single_file_not_a_symlinked_directory(self):
-        # Mosquitto 2.1 does not follow symbolic links, and a ConfigMap mounted as a directory is symbolic links:
-        # without subPath the broker crash-loops with "Unable to open config file" (seen in the first kind run).
+    def test_the_broker_reads_a_copy_of_its_config_that_it_owns_and_can_find(self):
+        # The first kind runs crash-looped with "Unable to open config file" on the ConfigMap path, whether mounted as a directory
+        # or as one subPath file. The broker now copies the file to a writable emptyDir and reads the copy; the test keeps the
+        # pieces consistent (a mismatch would only show up as a crash loop in kind).
         broker = next(d for _, d in workloads() if d["metadata"]["name"] == "broker")
-        mounts = broker["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]
-        cfg = next(m for m in mounts if m["name"] == "config")
-        self.assertEqual(cfg["mountPath"], "/mosquitto/config/mosquitto.conf")
-        self.assertEqual(cfg["subPath"], "mosquitto.conf")
+        spec = broker["spec"]["template"]["spec"]
+        c = spec["containers"][0]
+        script = "\n".join(c["args"])
+        mounts = {m["name"]: m["mountPath"] for m in c["volumeMounts"]}
+        self.assertEqual(mounts["tmp"], "/tmp")
+        self.assertIn(f"cp {mounts['config']}/mosquitto.conf /tmp/mosquitto.conf", script)
+        self.assertIn("exec mosquitto -c /tmp/mosquitto.conf", script)
+        self.assertTrue(c["securityContext"]["readOnlyRootFilesystem"])           # which is why /tmp must be an emptyDir
+        self.assertIn({"name": "tmp", "emptyDir": {}}, spec["volumes"])
+        cm = next(d for d in load_yaml_docs(BASE / "broker.yaml") if d and d.get("kind") == "ConfigMap")
+        self.assertIn("mosquitto.conf", cm["data"])
 
 
 if __name__ == "__main__":

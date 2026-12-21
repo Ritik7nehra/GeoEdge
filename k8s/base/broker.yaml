@@ -58,13 +58,22 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+          # The ConfigMap is mounted read-only elsewhere and copied to a file this user owns, then Mosquitto reads the copy.
+          # (The first kind runs showed "Unable to open config file" for the ConfigMap path itself, mounted as a directory and as a
+          # single subPath file; the printed id and listing say why, if it recurs.)
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -eu
+              echo "uid=$(id -u) gid=$(id -g)"; ls -lan /mosquitto-src
+              cp /mosquitto-src/mosquitto.conf /tmp/mosquitto.conf
+              exec mosquitto -c /tmp/mosquitto.conf
           volumeMounts:
-            # One file with subPath, not the whole directory: a ConfigMap directory is made of symbolic links, and Mosquitto 2.1
-            # refuses to follow them ("Unable to open config file", eclipse-mosquitto/mosquitto#3461).
             - name: config
-              mountPath: /mosquitto/config/mosquitto.conf
-              subPath: mosquitto.conf
+              mountPath: /mosquitto-src
               readOnly: true
+            - name: tmp
+              mountPath: /tmp
             - name: data
               mountPath: /mosquitto/data
       volumes:
@@ -72,6 +81,8 @@ spec:
           configMap:
             name: mosquitto-config
         - name: data
+          emptyDir: {}
+        - name: tmp
           emptyDir: {}
 ---
 apiVersion: v1
