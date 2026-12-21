@@ -67,13 +67,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check rules and configuration
         run: |
-          docker run --rm --entrypoint promtool -v "$PWD/observability/prometheus:/p:ro" prom/prometheus:v2.55.1 check rules /p/alerts.yml
-          docker run --rm --entrypoint promtool -v "$PWD/observability/prometheus:/p:ro" prom/prometheus:v2.55.1 check config /p/prometheus.yml
+          # prometheus.yml names its rule file as /etc/prometheus/alerts.yml, so the folder is mounted exactly there
+          docker run --rm --entrypoint promtool -v "$PWD/observability/prometheus:/etc/prometheus:ro" prom/prometheus:v2.55.1 check rules /etc/prometheus/alerts.yml
+          docker run --rm --entrypoint promtool -v "$PWD/observability/prometheus:/etc/prometheus:ro" prom/prometheus:v2.55.1 check config /etc/prometheus/prometheus.yml
 
   terraform:
     name: terraform checks
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false      # one directory failing must not hide the result of the other
       matrix:
         dir: [cloud/terraform, cloud/terraform/bootstrap]
     steps:
@@ -93,11 +95,13 @@ jobs:
         if: matrix.dir == 'cloud/terraform'
         run: terraform test
         working-directory: ${{ matrix.dir }}
+      # Pinned to a commit, not a tag: in March 2026 Aqua Security's Trivy tags were compromised and the unprefixed ones
+      # (such as 0.28.0) were removed. The tag in the comment is the version the commit is.
       # Report only: Trivy rates SSE-S3 (instead of a customer-managed KMS key) and an unencrypted SNS topic as HIGH.
       # Those are deliberate here (a CMK adds cost and CloudWatch-to-SNS key policies); see docs/CLOUD.md. Make it blocking
       # (exit-code "1") once you have decided what to accept.
       - name: Security scan of the Terraform (Trivy, report only)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
           scan-ref: ${{ matrix.dir }}
@@ -121,7 +125,7 @@ jobs:
       - name: Run the image
         run: docker run --rm geoedge-fleet:ci --devices 3 --messages 5 --sink stdout --metrics-port 0 > /dev/null
       - name: Vulnerability scan (Trivy)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: geoedge-fleet:ci
           severity: HIGH,CRITICAL

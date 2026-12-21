@@ -38,6 +38,8 @@ jobs:
           cluster_name: geoedge
       - name: Load the image into the cluster
         run: kind load docker-image geoedge-fleet:ci --name geoedge
+      - name: Create the namespace (a server-side dry run of namespaced objects needs it to exist already)
+        run: kubectl apply -f k8s/base/namespace.yaml
       - name: Server-side dry run (the API server validates every object)
         run: kubectl apply --dry-run=server -k k8s/overlays/local
       - name: Apply
