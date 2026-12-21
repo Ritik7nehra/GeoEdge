@@ -14,7 +14,7 @@ jobs:
       - name: Prepare a config file
         run: |
           mkdir conf && printf 'listener 1883\nallow_anonymous true\npersistence false\n' > conf/mosquitto.conf
-          ls -ln conf; uname -r; docker version --format '{{.Server.Version}}'
+          ls -ln conf; uname -r; docker version --format '{{.Server.Version}}'; docker pull -q eclipse-mosquitto:2.0.23
       - name: A1 the pod's restrictions in plain Docker
         continue-on-error: true
         run: |
@@ -34,6 +34,11 @@ jobs:
         run: |
           docker run --rm --user 0 --cap-add SYS_PTRACE -v "$PWD/conf:/c:ro" eclipse-mosquitto:2.0.23 sh -c '
             apk add -q strace >/dev/null 2>&1 || { echo "apk add failed"; exit 0; }
-            su-exec 1883:1883 strace -f -o /tmp/t.log timeout 3 mosquitto -c /c/mosquitto.conf 2>&1 | head -4
+            su -s /bin/sh mosquitto -c "strace -f -o /tmp/t.log timeout 3 mosquitto -c /c/mosquitto.conf" 2>&1 | head -4
             echo "--- strace lines mentioning the config, fstat or an error:"
             grep -nE "mosquitto.conf|fstat|= -1" /tmp/t.log | head -40'
+      - name: A5 same as A1 but root inside the container (only the seccomp profile and capabilities differ from A2)
+        continue-on-error: true
+        run: |
+          docker run --rm --user 0 --read-only --cap-drop ALL --security-opt no-new-privileges -v "$PWD/conf:/c:ro" \
+            eclipse-mosquitto:2.0.23 timeout 3 mosquitto -c /c/mosquitto.conf 2>&1 | head -4
