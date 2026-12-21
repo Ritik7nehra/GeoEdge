@@ -72,6 +72,12 @@ spec:
               ls -lan /tmp /mosquitto/config; cat /proc/self/attr/current 2>&1 || true; grep -E 'Seccomp|NoNewPrivs|CapEff' /proc/self/status
               for c in /tmp/mosquitto.conf /mosquitto/config/mosquitto.conf; do echo "--- try -c $c"; timeout 2 mosquitto -c "$c" 2>&1 | head -4; done
               echo "--- try without -c"; timeout 2 mosquitto 2>&1 | head -4
+              echo "--- limits"; ulimit -n; ulimit -v; cat /sys/fs/cgroup/memory.max 2>&1
+              echo "--- can the shell read the copy"; head -2 /tmp/mosquitto.conf
+              echo "--- another Mosquitto program (same libc) reading the same file"; timeout 3 mosquitto_pub -h 127.0.0.1 -p 1 -t t -f /tmp/mosquitto.conf 2>&1 | head -3
+              echo "--- try -c /dev/null"; timeout 2 mosquitto -c /dev/null 2>&1 | head -3
+              echo "--- try -c with a relative path"; (cd /tmp && timeout 2 mosquitto -c mosquitto.conf 2>&1 | head -3)
+              echo "--- libraries"; ldd /usr/sbin/mosquitto 2>&1 | head -12
               echo "--- starting for real"
               exec mosquitto -c /tmp/mosquitto.conf
           volumeMounts:
