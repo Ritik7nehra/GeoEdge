@@ -36,7 +36,11 @@ The page is static files (a 10 kB loader, an 82 kB `.wasm`, the page). `geoedge 
 - `cloud/tests/test_site.py` checks that the names shared by the C++ entry points, the link line, the JavaScript and the page's
   controls agree. The native build and all earlier tests are unchanged: 6807 checks pass.
 
-Not checked: other browsers than the one used here, phones, and the first deployment's workflow run (see the Actions tab).
+- The deployed site: the `pages` workflow's first run (commit `6d0458c`) succeeded, `geoedge.wasm` is served as `application/wasm`,
+  and in a browser the live page runs with no console errors; swapping two fibers there gave a 235 mm tip error and restoring the
+  geometry brought it back to 0.07 mm.
+
+Not checked: other browsers than the one used here, and phones.
 
 ## Limits worth knowing
 
