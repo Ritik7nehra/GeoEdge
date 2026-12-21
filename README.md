@@ -77,7 +77,10 @@ lost stiffness. Evidence is accumulated across frames and load directions.
 ## Results
 
 Full tables are in `results/`. All numbers are **simulation**, and the timing was
-measured on a shared cloud Linux x86 machine. Run `make results` to get your own.
+measured on a shared cloud Linux x86 machine. Run `make results` to get your own. `make bench-local` re-measures the
+benchmark and the 500 Hz pipeline on the machine you are on and writes `docs/evidence/benchmarks-local.md` without touching
+`results/`; the figures there (a laptop with 12 hardware threads, one run) differ a lot from the cloud-VM ones below, mostly in
+the tails, so quote the file that matches the machine you name.
 
 - **Correct geometry:** tip error about 0.05 mm on a 1 m rod at 5 microstrain noise;
   30 % stiffness loss located within a few mm.
@@ -142,11 +145,29 @@ measured on a shared cloud Linux x86 machine. Run `make results` to get your own
 
 ## Cloud layer (simulated fleet on AWS; `docs/CLOUD.md`)
 
-A fleet simulator starts many virtual devices (the same C++ reconstruction and detection), publishes their telemetry over
-MQTT, and Terraform builds the AWS side: IoT Core with a per-device policy, Firehose to Parquet in S3, Glue and Athena,
-IAM, a budget and alarms. GitHub Actions builds, tests, scans and checks it. Locally, `make fleet-demo` runs 20 devices,
-5 with injected damage: all 5 found, no false alarm, median position error 0.8 mm (simulation, one run).
-**The Terraform, Docker image, workflows and MQTT path have not been run**; `docs/CLOUD.md` lists what was and was not checked.
+A fleet simulator starts many virtual devices (the same C++ reconstruction and detection) and publishes their telemetry over
+MQTT. Terraform describes the AWS side: IoT Core with a per-device policy; a cold path (Firehose to Parquet in S3, Glue,
+Athena); a hot path (IoT rule, SQS with a dead-letter queue, a Lambda that keeps one open alert per device in DynamoDB, an
+IAM-authorised HTTP API); IAM with a permissions boundary; a budget, alarms and a dashboard. Prometheus and Grafana for the
+fleet, Kubernetes manifests for `kind`, and GitHub Actions workflows (`.github/workflows/`, inside this folder)
+complete it. The devices are simulated; **nothing has been deployed to AWS**.
+
+| Component | Status | Evidence |
+|---|---|---|
+| C++ code (6807 checks), sanitizers | **Verified** (run) | `docs/evidence/local-checks.md` |
+| Telemetry schema contract (emit, Glue, IoT rules) | **Verified** (test) | `cloud/tests/test_contract.py` |
+| Alert lifecycle: 20 damaging messages give 1 alert and 1 e-mail | **Verified against fakes**; not DynamoDB, not AWS | `cloud/tests/test_alertstore.py`, `scripts/drills/alert_storm.py`, `docs/ALERTS.md` |
+| Terraform: fmt, validate, plan-time tests | **Verified** locally (OpenTofu, mocked provider) | `docs/evidence/local-checks.md` |
+| Terraform plan / apply, IoT, Firehose, Lambda, API on AWS | **Not run** | `docs/CLOUD.md` status table |
+| Docker image, Compose, Prometheus, Grafana, kind | **Written, not run** (no Docker here) | `Dockerfile`, `observability/`, `k8s/` |
+| GitHub Actions workflows | **Written, never executed.** They sit in this folder, so GitHub does not run them while GeoEdge is a subfolder of another repository | `.github/workflows/*.yml` |
+| Data-quality checks (`make data-quality`) | **Verified** on the local lake layout | `docs/DATA.md`, `cloud/tests/test_data_quality.py` |
+| dbt models, Iceberg compaction | **Written, not run** | `data/dbt/`, `cloud/athena/compaction.sql` |
+| Fifth fiber | **Simulation, one cross-section only** | `docs/FIFTH_FIBER.md`, `results/fifth_fiber.md` |
+
+Locally, `make fleet-demo` runs 20 devices, 5 with injected damage: all 5 found, no false alarm, median position error 0.8 mm
+(simulation, one seed). Fault drills and what they showed: `docs/TROUBLESHOOTING.md`. A review of the cloud layer and a roadmap
+toward cloud and DevOps roles: `docs/PORTFOLIO_PLAN.md`.
 
 ## Real data (Mendeley FBG impact data, run once)
 

@@ -32,15 +32,23 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "lake" {
 resource "aws_s3_bucket_lifecycle_configuration" "lake" {
   bucket = aws_s3_bucket.lake.id
 
-  rule {
-    id     = "expire-old-objects"
-    status = "Enabled"
-    filter {}
-    expiration {
-      days = var.raw_retention_days
-    }
-    abort_incomplete_multipart_upload {
-      days_after_initiation = 2
+  # One rule per prefix instead of a bucket-wide rule: the compacted Iceberg table under iceberg/ (cloud/athena/compaction.sql)
+  # must not be expired by object age, because its metadata and data files age differently and a deleted data file that a
+  # snapshot still lists breaks the table. Its retention is a DELETE plus VACUUM (docs/DATA.md).
+  dynamic "rule" {
+    for_each = local.expiring_prefixes
+    content {
+      id     = "expire-${trimsuffix(rule.value, "/")}"
+      status = "Enabled"
+      filter {
+        prefix = rule.value
+      }
+      expiration {
+        days = var.raw_retention_days
+      }
+      abort_incomplete_multipart_upload {
+        days_after_initiation = 2
+      }
     }
   }
 }
@@ -115,6 +123,7 @@ resource "aws_glue_catalog_table" "telemetry" {
         { name = "seq", type = "bigint" },
         { name = "platform", type = "string" },
         { name = "fw", type = "string" },
+        { name = "schema_version", type = "int" },
         { name = "tip_mm", type = "array<double>" },
         { name = "force_n", type = "array<double>" },
         { name = "moment_nm", type = "array<double>" },
@@ -123,6 +132,7 @@ resource "aws_glue_catalog_table" "telemetry" {
         { name = "damage_loss", type = "double" },
         { name = "damage_z", type = "double" },
         { name = "status", type = "string" },
+        { name = "warn", type = "string" },
         { name = "thing", type = "string" },
         { name = "ingest_ts_ms", type = "bigint" },
       ]

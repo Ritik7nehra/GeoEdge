@@ -1,6 +1,9 @@
 # Local run of the cloud layer without AWS: a broker and a fleet of simulated devices publishing to it.
 #   docker compose up --build            then, in another terminal:
 #   docker compose exec broker mosquitto_sub -t 'geoedge/v1/+/telemetry' -C 20
+# With Prometheus and Grafana (observability/):
+#   GRAFANA_ADMIN_PASSWORD=<choose one> docker compose -f docker-compose.yml -f observability/docker-compose.obs.yml up --build
+# None of this has been run: this machine had no Docker.
 services:
   broker:
     image: eclipse-mosquitto:2
@@ -17,6 +20,9 @@ services:
       --devices 10 --damaged 0.3 --messages 600 --realtime
       --sink mqtt --endpoint broker --port 1883 --no-tls
       --truth /tmp/truth.json
+      --metrics-port 9100 --metrics-host 0.0.0.0
+    expose:
+      - "9100"
     read_only: true
     tmpfs:
       - /tmp

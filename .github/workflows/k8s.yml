@@ -1,0 +1,56 @@
+name: geoedge-k8s
+
+# These workflows are written for GeoEdge as a repository of its own: every path is relative to the geoedge folder.
+# GitHub reads workflows only from the root of a repository, so they do not run while GeoEdge is a subfolder of another
+# repository. To use them, make geoedge its own repository (or copy them to a repository root and prefix the paths).
+#
+# Runs the fleet and a broker on a throwaway kind cluster inside the CI runner (free, no AWS). Proves that the
+# manifests apply, the probes pass and the fleet publishes. It has never been executed.
+on:
+  push:
+    branches: [main]
+    paths: ["k8s/**", "Dockerfile", "cloud/fleet/**", "scripts/k8s_smoke.sh", ".github/workflows/k8s.yml"]
+  pull_request:
+    paths: ["k8s/**", "Dockerfile", "cloud/fleet/**", "scripts/k8s_smoke.sh", ".github/workflows/k8s.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: geoedge-k8s-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: geoedge-fleet:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: geoedge
+      - name: Load the image into the cluster
+        run: kind load docker-image geoedge-fleet:ci --name geoedge
+      - name: Server-side dry run (the API server validates every object)
+        run: kubectl apply --dry-run=server -k k8s/overlays/local
+      - name: Apply
+        run: kubectl apply -k k8s/overlays/local
+      - name: Smoke test
+        run: sh scripts/k8s_smoke.sh
+      - name: Show what happened (on failure)
+        if: failure()
+        run: |
+          kubectl -n geoedge get pods -o wide || true
+          kubectl -n geoedge describe pods || true
+          kubectl -n geoedge logs deploy/fleet --tail=100 || true
+          kubectl -n geoedge logs deploy/broker --tail=100 || true
+          kubectl -n geoedge get events --sort-by=.lastTimestamp || true

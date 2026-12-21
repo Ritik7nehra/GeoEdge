@@ -1,4 +1,5 @@
 # Device side of the cloud layer: things, a least-privilege policy, and a rule that forwards telemetry to Firehose.
+# The rules for the alert queue and the device-state table are in alerts.tf; they share this rule's role.
 # Certificates are NOT created here (their private keys would end up in the state file):
 # use cloud/scripts/provision_devices.py.
 
@@ -63,6 +64,14 @@ data "aws_iam_policy_document" "iot_rule" {
     actions   = ["s3:PutObject"]
     resources = ["${aws_s3_bucket.lake.arn}/iot-errors/*"]
   }
+  statement {
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.alerts.arn]
+  }
+  statement {
+    actions   = ["dynamodb:PutItem"]
+    resources = [aws_dynamodb_table.device_state.arn]
+  }
 }
 
 resource "aws_iam_role_policy" "iot_rule" {
@@ -76,7 +85,7 @@ resource "aws_iam_role_policy" "iot_rule" {
 resource "aws_iot_topic_rule" "telemetry" {
   name        = replace("${local.name}_telemetry", "-", "_")
   description = "Forward device telemetry to the data lake"
-  enabled     = true
+  enabled     = var.rules_enabled
   sql         = "SELECT *, topic(3) AS thing, timestamp() AS ingest_ts_ms FROM '${local.topic_root}/+/telemetry'"
   sql_version = "2016-03-23"
 

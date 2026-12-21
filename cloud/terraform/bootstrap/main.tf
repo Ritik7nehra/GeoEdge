@@ -113,9 +113,9 @@ resource "aws_iam_role" "deploy" {
   max_session_duration = 3600
 }
 
-# Permissions boundary for every role the stack creates (the Firehose role and the IoT rule role). The deploy role may
+# Permissions boundary for every role the stack creates (the Firehose, IoT rule and two Lambda roles). The deploy role may
 # create or change roles only if they carry this boundary, so it cannot mint a role more powerful than the boundary
-# (for example an administrator role) and then assume it. The boundary lists what the two stack roles need, nothing more:
+# (for example an administrator role) and then assume it. The boundary lists what the stack's roles need, nothing more:
 # if you add a service to the stack that needs a new role permission, add it here too.
 locals {
   boundary_name = "geoedge-stack-role-boundary"
@@ -150,6 +150,26 @@ data "aws_iam_policy_document" "boundary" {
     actions   = ["logs:PutLogEvents"]
     resources = ["arn:aws:logs:*:${local.account_id}:log-group:/aws/kinesisfirehose/geoedge-*:*"]
   }
+  statement {
+    sid       = "LambdaLogs"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["arn:aws:logs:*:${local.account_id}:log-group:/aws/lambda/geoedge-*:*"]
+  }
+  statement {
+    sid       = "AlertTables"
+    actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query", "dynamodb:Scan"]
+    resources = ["arn:aws:dynamodb:*:${local.account_id}:table/geoedge-*", "arn:aws:dynamodb:*:${local.account_id}:table/geoedge-*/index/*"]
+  }
+  statement {
+    sid       = "AlertQueue"
+    actions   = ["sqs:SendMessage", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"]
+    resources = ["arn:aws:sqs:*:${local.account_id}:geoedge-*"]
+  }
+  statement {
+    sid       = "AlertNotifications"
+    actions   = ["sns:Publish"]
+    resources = ["arn:aws:sns:*:${local.account_id}:geoedge-*"]
+  }
 }
 
 resource "aws_iam_policy" "boundary" {
@@ -165,6 +185,11 @@ data "aws_iam_policy_document" "deploy" {
     sid = "StackServices"
     actions = [
       "iot:*",
+      "lambda:*",
+      "apigateway:*",
+      "sqs:*",
+      "dynamodb:*",
+      "ecr:*",
       "firehose:*",
       "glue:*",
       "athena:*",
@@ -198,7 +223,7 @@ data "aws_iam_policy_document" "deploy" {
       values   = [local.boundary_arn]
     }
   }
-  # Only the two services the stack's roles are for may be given a role.
+  # Only the services the stack's roles are for may be given a role.
   statement {
     sid       = "PassStackRoles"
     actions   = ["iam:PassRole"]
@@ -206,7 +231,7 @@ data "aws_iam_policy_document" "deploy" {
     condition {
       test     = "StringEquals"
       variable = "iam:PassedToService"
-      values   = ["iot.amazonaws.com", "firehose.amazonaws.com"]
+      values   = ["iot.amazonaws.com", "firehose.amazonaws.com", "lambda.amazonaws.com"]
     }
   }
   # The boundary cannot be removed or swapped, and the boundary policy cannot be edited, by the deploy role.

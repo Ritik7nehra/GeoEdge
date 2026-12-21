@@ -1,0 +1,46 @@
+# A finite run: 20 devices x 30 messages as fast as possible, to stdout. Stands in for a backfill into the lake
+# (the sink would be `dir:` on a volume, or MQTT). Deleted ten minutes after it finishes.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: backfill
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app: backfill
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: fleet
+          image: geoedge-fleet:local
+          imagePullPolicy: IfNotPresent
+          args: ["--devices=20", "--damaged=0.25", "--messages=30", "--sink=stdout", "--seed=3"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

@@ -55,7 +55,33 @@ cloud-test: build/geoedge
 fleet-demo: build/geoedge
 	python3 cloud/fleet/fleet.py --devices 20 --damaged 0.25 --messages 30 --sink dir:build/lake --truth build/fleet_truth.json
 
+# Section-level fifth-fiber study (docs/FIFTH_FIBER.md): its own binary, the 4-fiber code and its tests are untouched
+build/fifth_fiber: src/fifth_fiber.cpp $(HDRS) | build
+	$(CXX) $(FLAGS) src/fifth_fiber.cpp -o $@
+
+fifth-fiber: build/fifth_fiber
+	./build/fifth_fiber results/fifth_fiber.md
+
+# Lambda packages for cloud/terraform (build/lambda/*.zip); run before `terraform plan` or `apply`
+lambda-zip:
+	python3 cloud/scripts/build_lambda.py
+
+# Records what this machine just ran into docs/evidence/local-checks.md (real output, nothing typed by hand)
+evidence: build/geoedge build/tests
+	sh scripts/collect_evidence.sh
+
+# Fleet into a fresh folder, then the data-quality checks (data/dq/check_lake.py). A fresh folder because the directory sink
+# appends: running into an old one would (correctly) fail the duplicate check.
+data-quality: build/geoedge
+	rm -rf build/lake_dq
+	python3 cloud/fleet/fleet.py --devices 20 --damaged 0.25 --messages 30 --sink dir:build/lake_dq --seed 3 > /dev/null
+	python3 data/dq/check_lake.py build/lake_dq
+
+# Re-measures bench and pipeline on this machine into docs/evidence/benchmarks-local.md (scratch folder; results/ is untouched)
+bench-local: build/geoedge
+	sh scripts/measure_local.sh
+
 clean:
 	rm -rf build
 
-.PHONY: all test serve results sanitize clean fast fast-bench cloud-test fleet-demo
+.PHONY: all test serve results sanitize clean fast fast-bench cloud-test fleet-demo lambda-zip evidence fifth-fiber bench-local data-quality

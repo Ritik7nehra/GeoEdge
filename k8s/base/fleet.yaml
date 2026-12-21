@@ -1,0 +1,77 @@
+# The simulated fleet: one process that runs one `geoedge emit` per device and publishes to the broker.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fleet
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fleet
+  template:
+    metadata:
+      labels:
+        app: fleet
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: fleet
+          image: geoedge-fleet:local
+          imagePullPolicy: IfNotPresent
+          args:
+            - --devices=5
+            - --damaged=0.4
+            - --messages=100000
+            - --realtime
+            - --sink=mqtt
+            - --endpoint=broker
+            - --port=1883
+            - --no-tls
+            - --metrics-port=9100
+            - --metrics-host=0.0.0.0
+            - --truth=/tmp/truth.json
+          ports:
+            - name: metrics
+              containerPort: 9100
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            periodSeconds: 15
+            failureThreshold: 4
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

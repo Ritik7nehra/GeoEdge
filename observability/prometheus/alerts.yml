@@ -1,0 +1,41 @@
+# Alert rules for the simulated fleet. The metric names come from cloud/fleet/fleet.py (Metrics.render); a test in
+# cloud/tests/test_observability_static.py fails if a rule or a dashboard uses a name the fleet does not export.
+# Not evaluated by a running Prometheus yet: check them with promtool (the geoedge-ci workflow does) and by running a drill.
+groups:
+  - name: geoedge-fleet
+    rules:
+      - alert: FleetTargetDown
+        expr: up{job="geoedge-fleet"} == 0
+        for: 30s
+        labels:
+          severity: page
+        annotations:
+          summary: "The fleet's metrics endpoint cannot be scraped"
+          description: "Prometheus has had no answer from {{ $labels.instance }} for 30 s. The process is down, or the network between them is."
+
+      - alert: FleetPublishErrors
+        expr: increase(geoedge_fleet_publish_errors_total[1m]) > 0
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: "The fleet is failing to publish messages"
+          description: "{{ $value | printf \"%.0f\" }} messages were lost in the last minute. Check the broker, the TLS certificates and the network."
+
+      - alert: FleetStalled
+        expr: (time() - geoedge_fleet_last_publish_timestamp_seconds) > 60 and geoedge_fleet_last_publish_timestamp_seconds > 0
+        for: 30s
+        labels:
+          severity: page
+        annotations:
+          summary: "No message has been published for over a minute"
+          description: "The fleet process is up but nothing reaches the sink. Look at CPU throttling, the broker connection and the emit subprocesses."
+
+      - alert: DeviceReportsDamage
+        expr: geoedge_fleet_device_alert == 1
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Device {{ $labels.device }} reports damage"
+          description: "Its latest messages are damage alerts. In the cloud this is one alert row, not one per message (docs/ALERTS.md)."

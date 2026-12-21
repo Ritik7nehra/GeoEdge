@@ -33,7 +33,7 @@ variable "device_ids" {
 }
 
 variable "budget_email" {
-  description = "Address that receives budget and alarm notices. Required: a stack without a budget alarm should not be created."
+  description = "Address that receives budget, alarm and damage-alert notices. Required: a stack without a budget alarm should not be created."
   type        = string
 }
 
@@ -59,4 +59,43 @@ variable "force_destroy" {
   description = "Let terraform destroy delete a non-empty lake bucket. Keep true for dev, false for prod."
   type        = bool
   default     = true
+}
+
+variable "rules_enabled" {
+  description = "Kill switch: false disables every IoT topic rule (telemetry stops reaching the lake, queue and tables) without destroying anything."
+  type        = bool
+  default     = true
+}
+
+variable "ack_suppress_seconds" {
+  description = "After an alert is acknowledged, a device that is still damaged does not open a new alert for this long."
+  type        = number
+  default     = 3600
+
+  validation {
+    condition     = var.ack_suppress_seconds >= 0 && var.ack_suppress_seconds <= 604800
+    error_message = "ack_suppress_seconds must be between 0 and 604800 (7 days)."
+  }
+}
+
+variable "device_state_ttl_days" {
+  description = "Days after its last message before a device's latest-state item expires."
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.device_state_ttl_days >= 1 && var.device_state_ttl_days <= 365
+    error_message = "device_state_ttl_days must be between 1 and 365."
+  }
+}
+
+variable "alert_retention_days" {
+  description = "Days an alert item is kept (DynamoDB TTL)."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.alert_retention_days >= 1 && var.alert_retention_days <= 365
+    error_message = "alert_retention_days must be between 1 and 365."
+  }
 }

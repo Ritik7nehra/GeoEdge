@@ -1,5 +1,8 @@
-name: ci
+name: geoedge-ci
 
+# These workflows are written for GeoEdge as a repository of its own: every path is relative to the geoedge folder.
+# GitHub reads workflows only from the root of a repository, so they do not run while GeoEdge is a subfolder of another
+# repository. To use them, make geoedge its own repository (or copy them to a repository root and prefix the paths).
 on:
   push:
     branches: [main]
@@ -9,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: geoedge-ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -31,16 +34,23 @@ jobs:
         run: make sanitize
 
   fleet:
-    name: fleet simulator and cloud scripts
+    name: fleet simulator, Lambda code and cloud scripts
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: pip install -r cloud/tests/requirements.txt
       - run: make build/geoedge
-      - name: Python tests (device output, fleet, provisioning, Terraform static checks)
+      - name: Python tests (device output, schema contract, fleet, alert store and API with fakes, provisioning, Terraform and Kubernetes static checks)
         run: python3 -m unittest discover -s cloud/tests -v
+      - name: Lambda packages build and are reproducible
+        run: |
+          make lambda-zip
+          sha256sum build/lambda/*.zip > /tmp/first.txt
+          make lambda-zip
+          sha256sum build/lambda/*.zip | diff - /tmp/first.txt
       - name: Fleet smoke test (every injected damage found, no false alarm)
         run: |
           python3 cloud/fleet/fleet.py --devices 20 --damaged 0.25 --messages 30 --sink dir:/tmp/lake \
@@ -51,6 +61,16 @@ jobs:
           s = json.loads(open("/tmp/summary.txt").read().strip().splitlines()[-1])["fleet_summary"]
           assert s["found"] == s["damaged"] and s["false_alarms"] == 0, s
           PY
+
+  prometheus:
+    name: Prometheus rules and config (promtool)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check rules and configuration
+        run: |
+          docker run --rm --entrypoint promtool -v "$PWD/observability/prometheus:/p:ro" prom/prometheus:v2.55.1 check rules /p/alerts.yml
+          docker run --rm --entrypoint promtool -v "$PWD/observability/prometheus:/p:ro" prom/prometheus:v2.55.1 check config /p/prometheus.yml
 
   terraform:
     name: terraform checks
@@ -70,6 +90,10 @@ jobs:
         run: |
           terraform init -backend=false -input=false
           terraform validate
+        working-directory: ${{ matrix.dir }}
+      - name: Plan-time tests with a mocked provider (no AWS)
+        if: matrix.dir == 'cloud/terraform'
+        run: terraform test
         working-directory: ${{ matrix.dir }}
       # Report only: Trivy rates SSE-S3 (instead of a customer-managed KMS key) and an unencrypted SNS topic as HIGH.
       # Those are deliberate here (a CMK adds cost and CloudWatch-to-SNS key policies); see docs/CLOUD.md. Make it blocking
@@ -97,7 +121,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Run the image
-        run: docker run --rm geoedge-fleet:ci --devices 3 --messages 5 --sink stdout > /dev/null
+        run: docker run --rm geoedge-fleet:ci --devices 3 --messages 5 --sink stdout --metrics-port 0 > /dev/null
       - name: Vulnerability scan (Trivy)
         uses: aquasecurity/trivy-action@0.28.0
         with:

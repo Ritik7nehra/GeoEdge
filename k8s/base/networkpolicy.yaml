@@ -1,0 +1,43 @@
+# Default deny for incoming traffic; then only what is needed. A cluster network plugin must enforce NetworkPolicy:
+# kind's default one (kindnet) does not, so on kind these objects are accepted but have no effect.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: broker-from-fleet
+spec:
+  podSelector:
+    matchLabels:
+      app: broker
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: fleet
+      ports:
+        - port: 1883
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fleet-metrics-from-monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app: fleet
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 9100

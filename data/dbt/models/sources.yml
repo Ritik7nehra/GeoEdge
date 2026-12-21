@@ -1,0 +1,22 @@
+version: 2
+
+sources:
+  - name: lake
+    database: awsdatacatalog
+    schema: "{{ var('lake_database') }}"
+    description: Parquet files that Firehose writes from the IoT rule; schema in cloud/terraform/lake.tf.
+    tables:
+      - name: telemetry
+        description: One row per message a device published, plus `thing` and `ingest_ts_ms` added by the IoT rule. At-least-once delivery, so duplicates are possible.
+        columns:
+          - name: device_id
+          - name: ts
+            description: Device clock, Unix milliseconds.
+          - name: seq
+          - name: status
+          - name: thing
+            description: The authenticated IoT thing name (from the topic), not from the payload.
+          - name: ingest_ts_ms
+            description: IoT Core's clock when the rule ran.
+          - name: dt
+            description: Partition, the date Firehose received the record (yyyy-MM-dd).

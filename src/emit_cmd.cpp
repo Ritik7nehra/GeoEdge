@@ -13,8 +13,10 @@
 // also `period` seconds apart on the wall clock; without it messages come as fast as they can be computed and only their
 // timestamps are spaced (useful for filling a data lake).
 //
-// Message fields: device_id, ts (Unix ms), seq, platform, fw, tip_mm[x,y,z], force_n[3], moment_nm[3], damage_found,
-// damage_pos_m, damage_loss, damage_z, status ("ok" or "alert").
+// Message fields: device_id, ts (Unix ms), seq, platform, fw, schema_version, tip_mm[x,y,z], force_n[3], moment_nm[3],
+// damage_found, damage_pos_m, damage_loss, damage_z, status ("ok" or "alert"), and only when the solver did not converge,
+// warn. The Glue table in cloud/terraform/lake.tf must list the same fields (cloud/tests/test_contract.py checks it);
+// change schema_version when a field is removed, renamed or changes meaning.
 // Simulation only: the "device" has no sensors, and `loss`/`pos` set the simulated damage the detector must find.
 #include <chrono>
 #include <cstdio>
@@ -136,7 +138,7 @@ int cmd_emit(int argc, char** argv) {
         const Vec3 F = det->fitted_force(), M = det->fitted_moment();
         const long long ts = t0 + static_cast<long long>(t_sim * 1000.0 + 0.5);
         std::printf(
-            "{\"device_id\":\"%s\",\"ts\":%lld,\"seq\":%lld,\"platform\":\"%s\",\"fw\":\"geoedge-0.3\","
+            "{\"device_id\":\"%s\",\"ts\":%lld,\"seq\":%lld,\"platform\":\"%s\",\"fw\":\"geoedge-0.3\",\"schema_version\":1,"
             "\"tip_mm\":[%.3f,%.3f,%.3f],\"force_n\":[%.4f,%.4f,%.4f],\"moment_nm\":[%.5f,%.5f,%.5f],"
             "\"damage_found\":%s,\"damage_pos_m\":%.4f,\"damage_loss\":%.4f,\"damage_z\":%.2f,\"status\":\"%s\"%s}\n",
             a.device.c_str(), ts, m, a.platform.c_str(), 1000 * tip.x, 1000 * tip.y, 1000 * tip.z, F.x, F.y, F.z, M.x, M.y, M.z,

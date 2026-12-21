@@ -1,0 +1,10 @@
+# kind or any local cluster: the image is built on this machine and loaded into the cluster
+#   docker build -t geoedge-fleet:ci . && kind load docker-image geoedge-fleet:ci
+#   kubectl apply -k k8s/overlays/local
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+images:
+  - name: geoedge-fleet
+    newTag: ci

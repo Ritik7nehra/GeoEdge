@@ -108,10 +108,43 @@ class TerraformStatic(unittest.TestCase):
             else:
                 self.assertEqual(boot.count(f'"{action}"'), 1, action)
         self.assertNotRegex(boot, r'"iam:\*"')
-        for name in ("iot.tf", "lake.tf"):
-            text = (TF_DIRS[0] / name).read_text()
-            self.assertEqual(text.count("permissions_boundary = local.role_boundary_arn"), text.count('resource "aws_iam_role"'), name)
+        roles = 0
+        for f in self.files(TF_DIRS[0]):  # every role in the stack, whichever file it is in
+            text = f.read_text()
+            roles += text.count('resource "aws_iam_role"')
+            self.assertEqual(text.count("permissions_boundary = local.role_boundary_arn"), text.count('resource "aws_iam_role"'), f.name)
+        self.assertEqual(roles, 4, "iot_rule, firehose, alert_handler, api and no other role: update this count on purpose")
         self.assertIn("geoedge-stack-role-boundary", (TF_DIRS[0] / "locals.tf").read_text())
+        # A role may only be handed to a service the deploy role's PassRole statement names.
+        self.assertIn('"lambda.amazonaws.com"', boot)
+
+    def test_boundary_covers_what_each_stack_role_is_granted(self):
+        """A role policy can grant more than the boundary allows, and AWS then silently ignores the excess, which shows
+        up as AccessDenied only after deploy. Compare the action prefixes the roles use with the boundary's."""
+        boot = (TF_DIRS[1] / "main.tf").read_text()
+        boundary = re.search(r'data "aws_iam_policy_document" "boundary" \{(.*?)^\}', boot, flags=re.S | re.M).group(1)
+        allowed = set(re.findall(r'"([a-z0-9]+:[A-Za-z*]+)"', boundary))
+        granted = set()
+        for f in self.files(TF_DIRS[0]):
+            for doc in re.findall(r'data "aws_iam_policy_document" "(?:iot_rule|firehose|alert_handler|api)" \{(.*?)^\}', f.read_text(), flags=re.S | re.M):
+                granted |= set(re.findall(r'"([a-z0-9]+:[A-Za-z*]+)"', doc))
+        granted -= {"sts:AssumeRole"}
+        self.assertTrue(granted, "found no role policy actions")
+        self.assertEqual(sorted(granted - allowed), [], "granted to a stack role but missing from the permissions boundary")
+
+    def test_every_topic_rule_has_the_kill_switch(self):
+        text = "\n".join(f.read_text() for f in self.files(TF_DIRS[0]))
+        rules = text.count('resource "aws_iot_topic_rule"')
+        self.assertEqual(rules, 3)
+        self.assertEqual(text.count("enabled     = var.rules_enabled"), rules)
+
+    def test_lambda_functions_have_log_groups_and_bounded_scaling(self):
+        text = "\n".join(f.read_text() for f in self.files(TF_DIRS[0]))
+        self.assertEqual(text.count('resource "aws_lambda_function"'), 2)
+        self.assertEqual(text.count('resource "aws_cloudwatch_log_group"') - 1, 2)   # firehose + the two functions
+        self.assertIn("maximum_concurrency", text)
+        self.assertIn("ReportBatchItemFailures", text)
+        self.assertIn("maxReceiveCount", text)
 
     def test_no_state_or_secrets_committed(self):
         for pattern in ("*.tfstate", "*.tfstate.*", "*.pem", "*.tfvars"):

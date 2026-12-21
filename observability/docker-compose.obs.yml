@@ -1,0 +1,43 @@
+# Prometheus and Grafana next to the local fleet and broker. Not run (no Docker on the machine this was written on).
+#   GRAFANA_ADMIN_PASSWORD=<choose one> docker compose -f docker-compose.yml -f observability/docker-compose.obs.yml up --build
+#   Prometheus http://127.0.0.1:9090 (rules and targets)   Grafana http://127.0.0.1:3000 (user admin, your password)
+# For the network-fault drills add:  --profile drills  (Toxiproxy sits between the fleet and the broker; see scripts/drills/).
+# Images are pinned by tag; pin by digest (image@sha256:...) once you choose the versions you trust.
+services:
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+    depends_on:
+      - fleet
+    security_opt:
+      - no-new-privileges:true
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    environment:
+      # No default password: compose refuses to start without one.
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD to any password before starting}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+    security_opt:
+      - no-new-privileges:true
+
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.9.0
+    profiles: ["drills"]
+    ports:
+      - "127.0.0.1:8474:8474"   # Toxiproxy's control API, used by scripts/drills/
+    depends_on:
+      - broker

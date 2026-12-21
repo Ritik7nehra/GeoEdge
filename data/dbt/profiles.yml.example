@@ -1,0 +1,14 @@
+# Copy to ~/.dbt/profiles.yml and fill in the two <...> values from `terraform output`. Credentials come from your AWS
+# environment (SSO profile or environment variables); nothing secret goes in this file.
+geoedge:
+  target: dev
+  outputs:
+    dev:
+      type: athena
+      region_name: us-east-2
+      database: awsdatacatalog
+      schema: geoedge_dev_marts                              # dbt creates this Glue database for the models
+      work_group: geoedge-dev-analytics                      # the workgroup keeps the 1 GB scan cap
+      s3_staging_dir: s3://<lake-bucket>/athena-results/dbt/
+      s3_data_dir: s3://<lake-bucket>/iceberg/dbt/           # outside the expiring prefixes
+      threads: 2

@@ -1,0 +1,20 @@
+# dbt project over the GeoEdge telemetry lake (adapter: dbt-athena-community). NOT RUN: dbt is not installed here and
+# there is no AWS account behind it; cloud/tests/test_dbt_static.py checks the files against the Glue schema.
+name: geoedge
+version: "0.1.0"
+config-version: 2
+profile: geoedge
+
+model-paths: ["models"]
+test-paths: ["tests"]
+
+vars:
+  lake_database: geoedge_dev_lake     # the Glue database from `terraform output`
+  lookback_days: 7                    # every model reads at most this many arrival days (keeps Athena scans small)
+
+models:
+  geoedge:
+    staging:
+      +materialized: view
+    marts:
+      +materialized: table

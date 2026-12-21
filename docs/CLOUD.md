@@ -1,67 +1,101 @@
 # Cloud layer: a fleet of simulated GeoEdge devices on AWS
 
-What this adds: the C++ edge code now runs as many *virtual devices* that send telemetry to the cloud, where it is
-stored as a queryable data lake, with the infrastructure written as code, built and checked in CI, and guarded by cost
-and health alarms. The devices are simulated (the "sensors" are the same simulator as before). Nothing here has been
-deployed to a real AWS account by the author of this code, see "What has and has not been checked" below.
+What this adds: the C++ edge code runs as many *virtual devices* that send telemetry to the cloud. A **cold path** stores it as
+a queryable data lake; a **hot path** turns damage reports into one alert per device and serves them over an API. The
+infrastructure is written as code, built and checked in CI, and guarded by cost and health alarms. The devices are simulated (the
+"sensors" are the same simulator as before). **Nothing here has been deployed to a real AWS account**: see "What has and has not
+been checked" below, which is the authority on what you may claim.
 
 ```mermaid
 flowchart LR
-  subgraph Edge["Edge (C++ / container)"]
-    E1["geoedge emit<br/>reconstruct + detect"]
-  end
-  F["fleet.py<br/>N virtual devices"] --> E1
-  E1 -- "MQTT, TLS, cert per device<br/>geoedge/v1/&lt;id&gt;/telemetry" --> IOT["AWS IoT Core<br/>policy: own topic only"]
-  IOT -- "topic rule<br/>adds thing + ingest time" --> FH["Kinesis Data Firehose<br/>JSON to Parquet"]
-  FH --> S3[("S3 lake<br/>telemetry/dt=.../")]
-  S3 --> GL["Glue table<br/>partition projection"] --> ATH["Athena workgroup<br/>1 GB scan cap"]
-  IOT -. "errors" .-> S3
-  CW["CloudWatch alarms + Budget"] -. "e-mail" .-> ME(("you"))
+  F["fleet.py<br/>N virtual devices<br/>(geoedge emit)"] -- "MQTT, TLS, cert per device<br/>geoedge/v1/&lt;id&gt;/telemetry" --> IOT["AWS IoT Core<br/>policy: own topic only"]
+  IOT -- "rule: all messages<br/>+ thing, ingest time" --> FH["Firehose<br/>JSON to Parquet"] --> S3[("S3 lake")] --> ATH["Glue + Athena<br/>1 GB scan cap"]
+  IOT -- "rule: all messages" --> DS[("DynamoDB<br/>device_state")]
+  IOT -- "rule: damage_found = true" --> Q["SQS alerts<br/>+ dead-letter queue"] --> L["Lambda<br/>alert-handler"] --> AT[("DynamoDB<br/>alerts")]
+  L --> SNS["SNS e-mail<br/>once per alert"]
+  API["API Gateway<br/>HTTP API, IAM auth"] --> L2["Lambda api"] --> AT
+  L2 --> DS
+  CW["CloudWatch dashboard,<br/>alarms, Budget"] -. "e-mail" .-> ME(("you"))
+  F -. "/metrics" .-> PROM["Prometheus + Grafana<br/>(local, Compose)"]
 ```
+
+## The message (the contract)
+
+One JSON object per message, written by `geoedge emit` (`src/emit_cmd.cpp`), stored by the Glue table (`cloud/terraform/lake.tf`)
+and selected by the IoT rules (`cloud/terraform/iot.tf`, `alerts.tf`). `cloud/tests/test_contract.py` fails if the three disagree.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `device_id` | string | the device's name (also the MQTT client id); the rules take it from the topic, not from this field |
+| `ts` | bigint | device time, Unix ms (simulated unless `--realtime`) |
+| `seq` | bigint | message counter, from 0; with `device_id` it is the idempotency key |
+| `platform` | string | `arm` or `wing` |
+| `fw` | string | firmware label |
+| `schema_version` | int | 1. Change it when a field is removed, renamed or changes meaning; the alert handler rejects other values |
+| `tip_mm` | array of 3 doubles | reconstructed tip position |
+| `force_n`, `moment_nm` | array of 3 doubles | fitted tip load (axial `force_n[2]` is barely observed) |
+| `damage_found` | boolean | the detector's verdict |
+| `damage_pos_m`, `damage_loss`, `damage_z` | double | where along the rod, fraction of stiffness lost, detector score (0 when nothing is found, except `damage_z`) |
+| `status` | string | `ok` or `alert` |
+| `warn` | string, optional | `solver_not_converged`, present only then |
+
+Added in the cloud, not sent by devices: `thing` (device name from the topic) and `ingest_ts_ms` (IoT Core's clock), in the lake;
+`device_id` from the topic, `ingest_ts_ms` and `expires_at` in DynamoDB.
 
 ## Pieces
 
 | Path | What it is |
 |---|---|
 | `src/emit_cmd.cpp` (`geoedge emit`) | One device: simulates sensor bursts, runs the real reconstruction and damage detection, prints one JSON line per message |
-| `cloud/fleet/fleet.py` | Starts N devices (some with injected damage), sends to stdout, a folder laid out like the lake, or MQTT. Scores its own alerts against the damage it injected |
+| `cloud/fleet/fleet.py` | Starts N devices (some with injected damage), sends to stdout, a folder laid out like the lake, or MQTT. Scores its own alerts against the damage it injected. Serves `/metrics` and `/healthz` with `--metrics-port` |
 | `cloud/scripts/provision_devices.py` | Makes one certificate per device and attaches it, so private keys never enter Terraform state; `destroy` removes them |
-| `cloud/terraform/` | IoT things, least-privilege device policy, topic rule, Firehose, S3, Glue, Athena, IAM roles, budget, alarms |
-| `cloud/terraform/bootstrap/` | One-time: state bucket and a GitHub OIDC role (no stored AWS keys) |
-| `Dockerfile`, `docker-compose.yml` | Image with the binary and the simulator; compose runs it against a local MQTT broker |
-| `.github/workflows/` | `ci.yml` (build, tests, sanitizers, fleet smoke test, `terraform fmt/validate`, image build and scan), `terraform-deploy.yml` (manual plan/apply with approval), `release-image.yml` (push the image on a tag) |
-| `cloud/athena/queries.sql` | Fleet health queries, including a spoofing check |
-| `cloud/tests/` | 19 Python tests (device output, fleet, provisioning, static Terraform checks) |
+| `cloud/scripts/build_lambda.py` | Builds the two Lambda zips (`make lambda-zip`), byte-for-byte reproducible |
+| `cloud/lambda/` | `common/alertstore.py` (alert lifecycle on DynamoDB), `alert_handler/` (SQS to alerts), `api/` (HTTP API) |
+| `cloud/terraform/` | IoT things, device policy, three topic rules, Firehose, S3, Glue, Athena, SQS and DLQ, two DynamoDB tables, two Lambdas, HTTP API, ECR, CloudWatch dashboard and alarms, budget, IAM roles |
+| `cloud/terraform/tests/` | plan-time tests with a mocked provider (`terraform test`, no AWS) |
+| `cloud/terraform/bootstrap/` | One-time: state bucket, a GitHub OIDC role (no stored AWS keys) and the permissions boundary |
+| `Dockerfile`, `docker-compose.yml`, `observability/` | The image, a local broker and fleet, and Prometheus and Grafana for them |
+| `k8s/` | Manifests and Kustomize overlays for kind (`docs/KUBERNETES.md`) |
+| `.github/workflows/` | CI (`ci.yml`), kind test (`k8s.yml`), manual plan/apply (`terraform-deploy.yml`), image release (`release-image.yml`). Paths are relative to this folder. GitHub reads workflows only from a repository's root, so they run only if GeoEdge is its own repository (or they are copied to a root with the paths prefixed) |
+| `cloud/athena/queries.sql`, `compaction.sql` | Fleet health queries including a spoofing check (also saved in the workgroup by `athena_queries.tf`); Iceberg compaction, written not run |
+| `data/` | Data-quality checker (`data/dq/`) and a dbt project (`data/dbt/`); see `docs/DATA.md` |
+| `cloud/tests/` | Python tests: device output, the schema contract, fleet and metrics, alert store and API against fakes, provisioning, Terraform and Kubernetes and observability static checks |
+| `scripts/drills/` | Re-runnable fault drills (`docs/TROUBLESHOOTING.md`) |
+| `docs/ALERTS.md`, `API.md`, `OBSERVABILITY.md`, `KUBERNETES.md`, `TROUBLESHOOTING.md`, `DATA.md`, `FIFTH_FIBER.md`, `PORTFOLIO_PLAN.md`, `evidence/` | Design, contracts, runbooks and what was actually run |
 
 ## Try it without AWS
 
 ```sh
 make                                  # builds build/geoedge
-make cloud-test                       # 19 Python tests
+make cloud-test                       # the Python tests (a few need PyYAML or Ruby, see cloud/tests/requirements.txt)
 make fleet-demo                       # 20 devices, 5 with injected damage, summary on stderr
-docker compose up --build             # needs Docker: broker + 10 devices publishing over MQTT
-docker compose exec broker mosquitto_sub -t 'geoedge/v1/+/telemetry' -C 5
+make lambda-zip                       # the two Lambda packages
+python3 scripts/drills/alert_storm.py # 20 damaging messages -> 1 alert
+docker compose up --build             # needs Docker (never run here): broker + 10 devices publishing over MQTT
 ```
 
-Measured here (cloud VM, 2 vCPU): 20 devices x 30 messages with 5 damaged devices: all 5 found, 0 false alarms,
-median position error 0.8 mm; about 250 messages per second when not paced in real time. Simulated data only.
+Fleet demo, run on the author's Mac (Apple clang, simulated data, one seed): 20 devices x 30 messages, 5 damaged: all 5 found,
+0 false alarms, median position error 0.8 mm. `make evidence` records what a machine actually ran into `docs/evidence/local-checks.md`.
 
 ## Deploy to AWS (your account, your cost)
 
 Use a separate account or one with billing alerts you trust. The stack is small (IoT Core, Firehose, S3, Athena, a few
 alarms) but is not free of charge: IoT Core bills per message and connection minute, Firehose per GB, Athena per TB
-scanned. At 10 devices sending 1 message per second the traffic is about 26 million messages a month, so check the
-current IoT Core price list before leaving a fleet running; the budget alarm only warns, it does not stop anything.
+scanned, and the hot path adds SQS, Lambda, DynamoDB (on demand), API Gateway and CloudWatch. At 10 devices sending 1 message per
+second the traffic is about 26 million messages a month, and IoT Core and Firehose both bill in 5 KB steps while these messages
+are about 0.3 KB, so you pay for roughly 17 times the bytes you send. Run demos for minutes at one message per 10 seconds, check the
+current price lists, and remember the budget alarm only warns: the kill switch is `-var rules_enabled=false`, then `terraform destroy`.
 
 Run `cloud/terraform/bootstrap` once first (`terraform init && terraform apply -var github_repo=OWNER/REPO`), even if
-you deploy from your own machine: it creates the permissions boundary policy that the stack's two IAM roles refer to, and
+you deploy from your own machine: it creates the permissions boundary policy that the stack's four IAM roles refer to, and
 `terraform apply` of the main stack fails without it.
 
 ```sh
+make lambda-zip                                 # the Lambda packages Terraform deploys (build/lambda/*.zip)
 cd cloud/terraform
 cp envs/dev.tfvars.example envs/dev.tfvars      # set budget_email and device_ids
 terraform init && terraform plan  -var-file=envs/dev.tfvars
-terraform apply -var-file=envs/dev.tfvars       # confirm the SNS e-mail subscription afterwards
+terraform apply -var-file=envs/dev.tfvars       # confirm BOTH SNS e-mail subscriptions (alarms, damage alerts) afterwards
 cd ../..
 python3 cloud/scripts/provision_devices.py create --policy geoedge-dev-device --from-terraform cloud/terraform --out certs --fetch-root-ca
 python3 cloud/fleet/fleet.py --devices 5 --realtime --messages 300 --sink mqtt --endpoint $(terraform -chdir=cloud/terraform output -raw iot_endpoint) --certs certs
@@ -70,8 +104,7 @@ python3 cloud/scripts/provision_devices.py destroy --from-terraform cloud/terraf
 terraform -chdir=cloud/terraform destroy -var-file=envs/dev.tfvars
 ```
 
-`terraform fmt -recursive` once before your first push: the CI format check is strict and the files were written
-without running Terraform.
+`terraform fmt` and `validate` pass (see the status table), but `plan` has never run: expect to fix things on the first one.
 
 ## Design choices worth being able to defend
 
@@ -86,8 +119,11 @@ without running Terraform.
   so use a dedicated account and tighten it after the first apply.
 - **Cost guards.** Budget alarm at 50 %, 80 % actual and 100 % forecast; Athena scan cap of 1 GB per query; lake objects
   expire after 90 days by default; one-command teardown.
-- **Hot vs cold path.** Only the cold path (lake) is built. A hot path for live dashboards (IoT Core to Timestream for
-  InfluxDB and Grafana) is the next step; it has an hourly instance cost, so it was left out of a default stack.
+- **Hot and cold path.** The cold path (S3, Athena) answers "what happened over the last week". The hot path answers "which devices
+  are damaged right now, and has anyone looked": DynamoDB key lookups, one alert per device (`docs/ALERTS.md`), an HTTP API. DynamoDB
+  rather than RDS because every hot-path question is a key or index lookup, there is no idle instance cost and no VPC; RDS
+  would be the better answer for multi-row transactions or ad hoc relational reporting on the hot data, which Athena covers here.
+  Kubernetes is run on `kind`, not EKS (`docs/KUBERNETES.md`).
 - **Parquet, partitioned by arrival date.** Firehose names partitions by the date it receives a record, not the device
   timestamp `ts`; backfilled old data therefore lands in today's partition.
 - **Burst sampling.** A device processes 20 frames (40 ms at 500 Hz) per message and reports once per simulated second; the
@@ -97,22 +133,36 @@ without running Terraform.
 
 ## What has and has not been checked
 
+"Run" means run on the author's Mac on the date in `docs/evidence/local-checks.md`, with nothing but local tools.
+
 | Item | Status |
 |---|---|
-| C++ `emit`, fleet simulator, provisioning logic (against a fake IoT client), static Terraform checks | Run: 19 tests pass; the static Terraform checks were shown to catch a deliberately broken reference and variable |
-| Static Terraform checks | Catch bad references, undeclared or unused variables, unbalanced braces, wildcard IAM and committed secrets. **They are not `terraform validate`.** |
-| `terraform fmt`, `validate` | Run with OpenTofu 1.13 and the AWS provider 5.x on both directories: formatted, and valid. This checks syntax, types and resource arguments, not IAM semantics or what AWS accepts. |
-| `terraform plan`, `apply` | **Not run.** No AWS account was used; IAM conditions, Firehose Parquet conversion and Athena queries are untested against AWS. |
-| Docker image and `docker compose` | **Not run.** There was no Docker daemon. The image's build command was run directly (`make build/geoedge CXXFLAGS="-O2 -static-libstdc++ -static-libgcc"`) and the binary needs only libc and libm. |
-| MQTT publishing to a real broker or IoT Core | **Not run.** The MQTT sink was tested with a fake client (topic, QoS, one client per device). |
-| GitHub Actions workflows | YAML parses; **never executed**. Action versions are pinned by tag; pin by commit SHA for production use. |
-| Parquet conversion, Glue table, Athena queries | **Not run.** Check that the Glue column list matches the message fields if you change `emit`. |
-| Trivy IaC scan | Set to report only: it rates SSE-S3 encryption and an unencrypted SNS topic as HIGH. Those are deliberate here (a customer-managed KMS key adds cost and key-policy work). |
+| C++ code, plain and with AddressSanitizer + UBSan | Run: 6807 checks, 0 failed |
+| Python tests (device output, schema contract, fleet and metrics, alert store, API, Lambda, provisioning, Terraform / Kubernetes / observability static checks) | Run: all pass. The alert store and API run against an **in-repo emulation of DynamoDB** (`cloud/tests/fakes.py`) that evaluates the real expression strings; it is not DynamoDB |
+| Alert behaviour: 20 damaging messages -> 1 alert, 1 notification | Run with the real `emit` output and fakes (`test_alert_pipeline.py`, `scripts/drills/alert_storm.py`). **Not run on AWS** |
+| `terraform fmt`, `validate` (OpenTofu 1.13, AWS provider 5.x), both directories | Run: formatted and valid. Checks syntax, types and resource arguments, not IAM semantics or what AWS accepts |
+| `terraform test` (plan-time, mocked provider) | Run: variable validation, the kill switch, rule SQL text, per-prefix lake expiry, saved queries. No AWS involved |
+| `terraform plan`, `apply` | **Not run.** No AWS account was used. IAM conditions (boundary), IoT rule SQL, the DynamoDB IoT action, Firehose Parquet conversion, event source mapping and Athena queries are untested against AWS |
+| Lambda packages | Built; byte-identical on a second build. **Not deployed**; the handlers were not run on the Lambda runtime |
+| Docker image, `docker compose`, Prometheus, Grafana | **Not run.** No Docker daemon on this machine |
+| Kubernetes manifests | Static checks only. **No cluster** (kind was not available); `kubectl apply` never ran |
+| MQTT publishing to a broker or IoT Core | **Not run.** The MQTT sink was tested with a fake client; paho-mqtt is not installed here |
+| GitHub Actions workflows | YAML parses; **never executed**, and they cannot run from this folder inside a larger repository (see the Pieces table). Actions are pinned by tag; pin by commit SHA for production use |
+| Alert latency, cost, throughput on AWS | **Not measured** |
+| Data-quality checks on the local lake layout | Run: pass on a fresh 20-device lake; 14 tests inject each defect (`data/dq/check_lake.py`, `docs/DATA.md`) |
+| dbt models, Iceberg compaction SQL | **Written, not run.** Only text checks against the Glue schema (`test_dbt_static.py`). Scan bytes before and after compaction are **not measured** |
+| Fifth-fiber study | Run: section-level simulation only (`results/fifth_fiber.md`); not connected to the cloud layer |
+
+Before claiming "deployed" you need, with evidence in `docs/evidence/`: a reviewed `plan`, a successful `apply`, a device message
+that reached S3 and DynamoDB and an Athena row, one alert e-mail and one `GET /alerts` row for a damaged device, the denied spoof
+publish, green workflow runs, and a `destroy` that left nothing behind.
 
 ## Next steps (not built)
 
-1. Hot path: IoT Core rule to Timestream for InfluxDB, Grafana dashboard with an alert on `damage_found`.
-2. Kubernetes: run the fleet as a Deployment on kind (free) or EKS, deploy with Argo CD.
-3. OpenTelemetry in the fleet simulator and a collector; an SLO on end-to-end latency (device `ts` to `ingest_ts_ms`).
-4. A model service (the detector and remaining-life estimate) reading from the lake, with a versioned model registry.
-5. KMS customer-managed keys, S3 access logs and a VPC endpoint for Athena, then make the Trivy scan blocking.
+1. A real sandbox deploy with the evidence list above; fix what the first `apply` finds (the Firehose Parquet conversion and the
+   IoT DynamoDB action are the likeliest).
+2. Run the alert-store tests against DynamoDB Local or moto, and the Lambda handlers on the Lambda runtime.
+3. OpenTelemetry in front of the existing Prometheus metrics, and an alert-latency target chosen from measurements.
+4. A client-side `sensor_health` field, only if the full-pipeline fifth-fiber study (`docs/FIFTH_FIBER.md`) shows it is worth it.
+5. KMS customer-managed keys, S3 access logs, tighter deploy-role permissions from IAM Access Analyzer, then make the Trivy scan blocking.
+6. Compaction of small Parquet files and an Iceberg table, if the lake grows.

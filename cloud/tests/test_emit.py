@@ -16,11 +16,12 @@ class EmitTests(unittest.TestCase):
         code, msgs, _ = emit("--device", "arm-9", "--messages", "5", "--period", "2", "--t0", "1700000000000")
         self.assertEqual(code, 0)
         self.assertEqual(len(msgs), 5)
-        keys = {"device_id", "ts", "seq", "platform", "fw", "tip_mm", "force_n", "moment_nm", "damage_found",
+        keys = {"device_id", "ts", "seq", "platform", "fw", "schema_version", "tip_mm", "force_n", "moment_nm", "damage_found",
                 "damage_pos_m", "damage_loss", "damage_z", "status"}
         for i, m in enumerate(msgs):
             self.assertTrue(keys <= set(m), set(m) ^ keys)
             self.assertEqual(m["device_id"], "arm-9")
+            self.assertEqual(m["schema_version"], 1)
             self.assertEqual(m["seq"], i)
             self.assertEqual(m["ts"], 1700000000000 + 2000 * i)
             self.assertEqual(len(m["tip_mm"]), 3)

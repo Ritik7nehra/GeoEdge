@@ -1,5 +1,13 @@
 # GeoEdge: review and plan for cloud, DevOps and data-engineering roles
 
+> **Status note (written after the implementation).** This is the review as it stood at commit `2d5fb2a`; the "Missing" and
+> "Documented, not verified" tags below describe that commit. Phases 1 to 4, the data-engineering option of Phase 5 and a
+> section-level fifth-fiber study have since been written in this repository. What of that was run, and what was only written,
+> is in the status table of `README.md`, in `docs/CLOUD.md` and in `docs/evidence/local-checks.md`. **Still nothing has run on
+> AWS, Docker or Kubernetes.** Not done from this plan: the end-to-end fifth-fiber pipeline (about 14 files), any AWS evidence
+> (plan, apply, spoof test, destroy), the ML-reproducibility option of Phase 5, and making CI run (the workflows are in
+> `geoedge/.github/workflows/` and need GeoEdge to be its own repository, or a copy at a repository root).
+
 Written after reading the files in this folder and running them (see "What I ran"). Every statement is tagged:
 
 - **Implemented**: code exists and I ran it, or the test suite covers it.

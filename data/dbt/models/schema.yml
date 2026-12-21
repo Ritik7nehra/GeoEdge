@@ -1,0 +1,38 @@
+version: 2
+
+models:
+  - name: stg_telemetry
+    description: Deduplicated telemetry, one row per (device_id, seq).
+    columns:
+      - name: device_id
+        tests: [not_null]
+      - name: seq
+        tests: [not_null]
+      - name: event_time
+        tests: [not_null]
+      - name: status
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["ok", "alert"]
+      - name: platform
+        tests:
+          - accepted_values:
+              values: ["arm", "wing"]
+      - name: schema_version
+        tests:
+          - accepted_values:
+              values: [1]
+              quote: false
+
+  - name: device_latest
+    columns:
+      - name: device_id
+        tests: [unique, not_null]
+
+  - name: fleet_health_hourly
+    columns:
+      - name: hour
+        tests: [unique, not_null]
+      - name: alert_share
+        description: Alerting messages divided by all messages in the hour (0 to 1).
