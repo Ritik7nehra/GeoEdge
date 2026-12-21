@@ -59,8 +59,11 @@ spec:
             capabilities:
               drop: ["ALL"]
           volumeMounts:
+            # One file with subPath, not the whole directory: a ConfigMap directory is made of symbolic links, and Mosquitto 2.1
+            # refuses to follow them ("Unable to open config file", eclipse-mosquitto/mosquitto#3461).
             - name: config
-              mountPath: /mosquitto/config
+              mountPath: /mosquitto/config/mosquitto.conf
+              subPath: mosquitto.conf
               readOnly: true
             - name: data
               mountPath: /mosquitto/data
