@@ -56,7 +56,7 @@ Added in the cloud, not sent by devices: `thing` (device name from the topic) an
 | `cloud/terraform/bootstrap/` | One-time: state bucket, a GitHub OIDC role (no stored AWS keys) and the permissions boundary |
 | `Dockerfile`, `docker-compose.yml`, `observability/` | The image, a local broker and fleet, and Prometheus and Grafana for them |
 | `k8s/` | Manifests and Kustomize overlays for kind (`docs/KUBERNETES.md`) |
-| `.github/workflows/` | CI (`ci.yml`), kind test (`k8s.yml`), manual plan/apply (`terraform-deploy.yml`), image release (`release-image.yml`). CI, the kind test and the image release run on pushes and pull requests; the deploy workflow is manual |
+| `.github/workflows/` | CI (`ci.yml`), kind test (`k8s.yml`), compose check (`compose.yml`), manual plan/apply (`terraform-deploy.yml`), image release (`release-image.yml`). CI, the kind test and the image release run on pushes and pull requests; the deploy workflow is manual |
 | `cloud/athena/queries.sql`, `compaction.sql` | Fleet health queries including a spoofing check (also saved in the workgroup by `athena_queries.tf`); Iceberg compaction, written not run |
 | `data/` | Data-quality checker (`data/dq/`) and a dbt project (`data/dbt/`); see `docs/DATA.md` |
 | `cloud/tests/` | Python tests: device output, the schema contract, fleet and metrics, alert store and API against fakes, provisioning, Terraform and Kubernetes and observability static checks |
@@ -71,7 +71,7 @@ make cloud-test                       # the Python tests (a few need PyYAML or R
 make fleet-demo                       # 20 devices, 5 with injected damage, summary on stderr
 make lambda-zip                       # the two Lambda packages
 python3 scripts/drills/alert_storm.py # 20 damaging messages -> 1 alert
-docker compose up --build             # needs Docker (never run here): broker + 10 devices publishing over MQTT
+docker compose up --build             # needs Docker (run in CI, not on the author's Mac): broker + 10 devices publishing over MQTT
 ```
 
 Fleet demo, run on the author's Mac (Apple clang, simulated data, one seed): 20 devices x 30 messages, 5 damaged: all 5 found,
@@ -145,10 +145,10 @@ terraform -chdir=cloud/terraform destroy -var-file=envs/dev.tfvars
 | `terraform plan`, `apply` | **Not run.** No AWS account was used. IAM conditions (boundary), IoT rule SQL, the DynamoDB IoT action, Firehose Parquet conversion, event source mapping and Athena queries are untested against AWS |
 | Lambda packages | Built; byte-identical on a second build. **Not deployed**; the handlers were not run on the Lambda runtime |
 | Docker image | Built and run in CI (3 devices, 5 messages), **not on this machine** (no Docker daemon) |
-| `docker compose`, Prometheus server, Grafana | **Not run** (the Prometheus rules are checked with `promtool` in CI) |
+| `docker compose`, Prometheus server, Grafana | Run in CI (`geoedge-compose`, `scripts/compose_smoke.sh`), **not on this machine**: telemetry reaches the broker, Prometheus scrapes the fleet and loads all 4 alerts, Grafana provisions the dashboard and runs all 7 panel queries, and `DeviceReportsDamage` fires while the three failure alerts stay quiet. Not run: the Toxiproxy `drills` profile, Grafana in a browser |
 | Kubernetes manifests | Static checks, and a throwaway kind cluster **in GitHub Actions** (the broker, the fleet and the backfill start; the fleet publishes with no new errors). Not on this machine. The first runs found the runner's AppArmor profile blocking Mosquitto: `docs/KUBERNETES.md` |
 | MQTT publishing to a broker or IoT Core | **Not run.** The MQTT sink was tested with a fake client; paho-mqtt is not installed here |
-| GitHub Actions workflows | `geoedge-ci` (C++ build and tests on Linux and macOS, sanitizers, fleet and Lambda tests, `terraform fmt`/`validate`/`test` with HashiCorp Terraform, image build and run, Trivy report-only, promtool), `geoedge-k8s` and `pages` pass. The manual deploy workflow has **not** run. Actions are pinned by tag except Trivy (by commit); pin the rest by commit SHA for production use |
+| GitHub Actions workflows | `geoedge-ci` (C++ build and tests on Linux and macOS, sanitizers, fleet and Lambda tests, `terraform fmt`/`validate`/`test` with HashiCorp Terraform, image build and run, Trivy report-only, promtool), `geoedge-k8s`, `geoedge-compose` and `pages` pass. The manual deploy workflow has **not** run. Every Action is pinned to a commit SHA (a test fails if one is not); the SHAs were resolved from the tags on 2026-12-21 and the Action code was not audited |
 | Alert latency, cost, throughput on AWS | **Not measured** |
 | Data-quality checks on the local lake layout | Run: pass on a fresh 20-device lake; 14 tests inject each defect (`data/dq/check_lake.py`, `docs/DATA.md`) |
 | dbt models, Iceberg compaction SQL | **Written, not run.** Only text checks against the Glue schema (`test_dbt_static.py`). Scan bytes before and after compaction are **not measured** |

@@ -32,13 +32,21 @@ broker crash-looped with `Unable to open config file` for every `-c` path.
 The broker one took five runs to understand. It was not permissions, symbolic links, a ConfigMap mount, the Mosquitto version (2.1.4
 and 2.0.23 behaved the same) or seccomp. `strace` in a kind pod showed `open("/tmp/m.conf", O_RDONLY) = -1 EACCES` even as root,
 and the host kernel log said `apparmor="DENIED" operation="open" profile="mosquitto" name="/tmp/m.conf"`: the Ubuntu 26.04 runner
-image loads an enforced AppArmor profile for `/usr/sbin/mosquitto` that allows reading only under `/etc/mosquitto`, and AppArmor
-applies it to the process inside the pod (Mosquitto issue 3012 describes the same on a desktop). `appArmorProfile: Unconfined`
-does not help (an unconfined process still transitions into the profile on exec) and `RuntimeDefault` does not start in kind. The
-workflow therefore unloads that one profile on the throwaway runner before creating the cluster.
+image loads an enforced AppArmor profile named `mosquitto` for `/usr/sbin/mosquitto`, and AppArmor applies it to the process inside
+the pod. There is no file for it under `/etc/apparmor.d/` on the runner, so what it allows is known only from what was measured.
+The workflow therefore unloads that one profile on the throwaway runner before creating the cluster. That weakens one AppArmor
+profile on a runner that is discarded after the job; it is not something to copy onto a real node.
 
-On a real cluster whose nodes run Ubuntu 26.04 the same thing would bite: set `securityContext.appArmorProfile.type: RuntimeDefault`
-(or a `Localhost` profile) on the broker so the container is already confined when it executes Mosquitto, or run it from a
-different path. That was not tried here (kind cannot load the runtime-default profile). Still a guess: the probe timings.
+**What a real node does (tested on k3s, not guessed).** A second probe ran the same pod on k3s, a real containerd node on the same
+Ubuntu 26.04 image with the host profile still loaded. A pod with no AppArmor setting is already confined by containerd's default
+profile: `/proc/1/attr/current` read `cri-containerd.apparmor.d//&unconfined (enforce)`, the same with and without
+`appArmorProfile: RuntimeDefault`, so setting it changes nothing. Mosquitto still could not open its config with no setting, with
+`RuntimeDefault` and with `Unconfined`, and the kernel log named `profile="mosquitto"`. It also could not open it when the same
+ConfigMap was mounted under `/etc/mosquitto`. **So `RuntimeDefault` is not a fix for a real cluster; an earlier version of this page
+said it might be, and that was wrong.** Not tried: a custom `Localhost` profile for the container, running a copy of the binary from
+another path (the host profile attaches by path), or unloading the host profile on the nodes. Until one of those is tested, treat an
+Ubuntu 26.04 node with that profile loaded as unable to run this broker image unmodified.
+
+Still a guess: the probe timings.
 
 An OOM-kill drill is in `docs/TROUBLESHOOTING.md` (h).

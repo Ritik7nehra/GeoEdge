@@ -1,6 +1,6 @@
 # Observability
 
-**Locally (written, not run):** `fleet.py --metrics-port 9100` serves Prometheus text metrics and a liveness check, Prometheus
+**Locally (run in CI by `geoedge-compose`, not on the author's Mac):** `fleet.py --metrics-port 9100` serves Prometheus text metrics and a liveness check, Prometheus
 scrapes it, rules fire on it, Grafana shows a provisioned dashboard. **On AWS (written, not applied):** a CloudWatch dashboard and
 alarms, Lambda log lines in JSON, CloudWatch embedded metrics from the alert handler.
 

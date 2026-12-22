@@ -3,10 +3,10 @@
 #   docker compose exec broker mosquitto_sub -t 'geoedge/v1/+/telemetry' -C 20
 # With Prometheus and Grafana (observability/):
 #   GRAFANA_ADMIN_PASSWORD=<choose one> docker compose -f docker-compose.yml -f observability/docker-compose.obs.yml up --build
-# None of this has been run: this machine had no Docker.
+# Run in CI by the geoedge-compose workflow (scripts/compose_smoke.sh), not on the machine this was written on (no Docker).
 services:
   broker:
-    image: eclipse-mosquitto:2.0.23     # not :2 (2.1.4): see k8s/base/broker.yaml
+    image: eclipse-mosquitto:2.0.23     # pinned for repeatable runs; the same tag as k8s/base/broker.yaml
     volumes:
       - ./cloud/local/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
     ports:

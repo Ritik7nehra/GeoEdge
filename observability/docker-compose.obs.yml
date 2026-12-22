@@ -1,4 +1,4 @@
-# Prometheus and Grafana next to the local fleet and broker. Not run (no Docker on the machine this was written on).
+# Prometheus and Grafana next to the local fleet and broker. Run in CI (geoedge-compose), not on the machine this was written on (no Docker).
 #   GRAFANA_ADMIN_PASSWORD=<choose one> docker compose -f docker-compose.yml -f observability/docker-compose.obs.yml up --build
 #   Prometheus http://127.0.0.1:9090 (rules and targets)   Grafana http://127.0.0.1:3000 (user admin, your password)
 # For the network-fault drills add:  --profile drills  (Toxiproxy sits between the fleet and the broker; see scripts/drills/).
