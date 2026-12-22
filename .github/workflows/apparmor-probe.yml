@@ -1,0 +1,71 @@
+name: apparmor-probe
+
+# TEMPORARY. Answers one question: on a real Kubernetes node (k3s on the runner VM, not kind) that still has the host's
+# enforced AppArmor profile for /usr/sbin/mosquitto, does the broker start (a) with no AppArmor setting, (b) with
+# appArmorProfile RuntimeDefault, (c) with Unconfined? Deleted again once the answer is in docs/KUBERNETES.md.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      K3S_VERSION: v1.37.4+k3s1
+      KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Host facts (the mosquitto profile must be loaded, or this test says nothing)
+        run: |
+          grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release
+          uname -r
+          sudo cat /sys/kernel/security/apparmor/profiles | grep -E 'mosquitto|cri-containerd|docker-default' || true
+          sudo cat /sys/kernel/security/apparmor/profiles | grep -q '^mosquitto (enforce)' || { echo "host profile for mosquitto is not loaded"; exit 1; }
+      - name: Install k3s (pinned release; the binary is checked against the release's own checksum file)
+        run: |
+          base="https://github.com/k3s-io/k3s/releases/download/${K3S_VERSION/+/%2B}"
+          curl -fsSL -o k3s "${base}/k3s"
+          curl -fsSL -o sha256sum-amd64.txt "${base}/sha256sum-amd64.txt"
+          grep -E '[[:space:]]k3s$' sha256sum-amd64.txt | sha256sum -c -
+          sudo install -m 0755 k3s /usr/local/bin/k3s
+      - name: Start k3s
+        run: |
+          sudo sh -c 'nohup k3s server --disable traefik --disable servicelb --disable metrics-server --disable local-storage --write-kubeconfig-mode 644 >/tmp/k3s.log 2>&1 &'
+          for i in $(seq 1 60); do
+            if k3s kubectl get nodes 2>/dev/null | grep -q ' Ready'; then break; fi
+            sleep 3
+          done
+          k3s kubectl get nodes -o wide
+          k3s kubectl version
+      - name: The broker, three ways
+        run: |
+          k() { k3s kubectl "$@"; }
+          k apply -f k8s/base/namespace.yaml
+          result=""
+          for variant in unspecified RuntimeDefault Unconfined; do
+            echo "::group::${variant}"
+            k -n geoedge delete deployment broker --ignore-not-found --wait=true
+            k -n geoedge apply -f k8s/base/broker.yaml
+            if [ "$variant" != unspecified ]; then
+              k -n geoedge patch deployment broker --type=json -p \
+                "[{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/securityContext/appArmorProfile\",\"value\":{\"type\":\"${variant}\"}}]"
+            fi
+            if k -n geoedge rollout status deployment/broker --timeout=100s; then state=STARTS; else state=FAILS; fi
+            k -n geoedge get pods -o wide
+            echo "--- the container's own view of its AppArmor profile:"
+            k -n geoedge exec deploy/broker -- cat /proc/1/attr/current 2>&1 || true
+            echo "--- logs:"
+            k -n geoedge logs deploy/broker --tail=15 2>&1 || true
+            k -n geoedge logs deploy/broker --previous --tail=15 2>&1 || true
+            echo "--- kernel denials for mosquitto:"
+            sudo dmesg | grep -i 'apparmor="DENIED"' | grep -i mosquitto | tail -3 || true
+            echo "::endgroup::"
+            result="${result}${variant}: ${state}\n"
+          done
+          printf '\n==== RESULT ====\n%b' "$result"
+          printf '## AppArmor probe on k3s\n\n```\n%b```\n' "$result" >> "$GITHUB_STEP_SUMMARY"
+      - name: k3s log (only when something failed)
+        if: failure()
+        run: sudo tail -80 /tmp/k3s.log
