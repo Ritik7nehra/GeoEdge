@@ -1,0 +1,49 @@
+name: geoedge-compose
+
+# Starts the local stack exactly as the docs describe (broker, fleet, Prometheus, Grafana) inside the CI runner and checks
+# it end to end with scripts/compose_smoke.sh: telemetry reaches the broker, Prometheus scrapes the fleet and loads every
+# alert, Grafana provisions the dashboard and runs every panel's query, and DeviceReportsDamage fires. Free, no AWS.
+on:
+  push:
+    branches: [main]
+    paths: ["docker-compose.yml", "observability/**", "cloud/fleet/**", "cloud/local/**", "Dockerfile",
+            "scripts/compose_smoke.sh", ".github/workflows/compose.yml"]
+  pull_request:
+    paths: ["docker-compose.yml", "observability/**", "cloud/fleet/**", "cloud/local/**", "Dockerfile",
+            "scripts/compose_smoke.sh", ".github/workflows/compose.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: geoedge-compose-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stack:
+    name: broker, fleet, Prometheus and Grafana
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE_FILES: -f docker-compose.yml -f observability/docker-compose.obs.yml
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Choose a throwaway Grafana password for this run
+        # Made here, masked in the log, and gone with the runner; nothing is stored.
+        run: |
+          password=$(openssl rand -hex 16)
+          echo "::add-mask::${password}"
+          echo "GRAFANA_ADMIN_PASSWORD=${password}" >> "$GITHUB_ENV"
+      - name: Start the stack
+        run: docker compose ${COMPOSE_FILES} up -d --build
+      - name: Check it end to end
+        run: scripts/compose_smoke.sh
+      - name: Container logs (only when something failed)
+        if: failure()
+        run: |
+          docker compose ${COMPOSE_FILES} ps
+          docker compose ${COMPOSE_FILES} logs --no-color --tail=150
+      - name: Stop and remove the stack
+        if: always()
+        run: docker compose ${COMPOSE_FILES} down -v
