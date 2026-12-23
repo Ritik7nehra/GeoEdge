@@ -212,9 +212,6 @@ scripts have tests (`make cloud-test`: 129, `make ml-test`: 34, 3 of which need 
 
 ## Limitations
 
-- Nothing here has touched real hardware. The simulator is finer than the
-  reconstructor and uses the exact fiber length, but both assume the same kind of
-  rod, so real accuracy would be far worse.
 - The arm sees loads at the tip; the wing detector also fits a uniform and a linear distributed load. Self-weight is in
   the simulator but not in the arm detector.
 - The healthy structure's stiffness profile (taper, coupling) must be known well; the wing results show what happens if not.
@@ -230,4 +227,3 @@ scripts have tests (`make cloud-test`: 129, `make ml-test`: 34, 3 of which need 
   coordinates no consistency check sees. The unguarded detectors still miss or mis-locate damage when two fibers are swapped, and say nothing.
 - The ROC numbers use the largest per-run score; the production alarm rule (z >= 6 and loss >= 10 %) is stricter, and the Python
   scoring averages 40 frames where the C++ `LearnedDetector` uses exponential pooling (0.95). Neither changes the ranking, but neither is the same number.
-- Not hard real time, and nothing runs on neuromorphic hardware.
