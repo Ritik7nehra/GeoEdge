@@ -3,8 +3,11 @@
 //   geoedge dataset <arm|wing> <prefix> <runs> <frames> <seed> [flaw] [noise] [healthy_fraction]
 //
 // Writes <prefix>.bin  (float32 frames) and <prefix>_runs.csv  (one row per run, with the physics detector's result).
-// `flaw` is an INSTALLED layout error: the simulated fibers sit where the flaw says (see experiment.hpp: clocking,
-// one fiber, swapped, radius) while the software still believes the design layout. noise is in microstrain or "mix".
+// `flaw` is a geometry error (see experiment.hpp). Flaws 1 to 4 (clocking, one fiber, swapped, radius) are INSTALLED: the
+// simulated fibers sit where the flaw says while the software still believes the design layout. Flaws 5 to 9 (gauge shift,
+// wrong connectivity, flat rotations, twist ignored, temperature as stretch) are in the software's belief: the simulated rod is
+// as designed and the reconstruction is built with the flaw (before this was fixed they were silently the same as flaw 0).
+// noise is in microstrain or "mix".
 //
 // .bin layout: 8-byte magic "GEDS0001", int32 N, runs, frames, floats_per_frame, then per frame
 //   run(1) frame(1) damaged(1) centre(1) severity(1) noise_uE(1)   -- as float32
@@ -58,7 +61,9 @@ int cmd_dataset(int argc, char** argv) {
 
     Rng rng(seed * 2654435761ULL + 17);
     auto sim = std::make_unique<BeamSim<kN>>(base.scene);
-    auto rec = std::make_unique<Reconstructor<kN>>(base.scene.length, options_for(Flaw::None, base.scene.layout));
+    const bool installed = flaw >= 1 && flaw <= 4;
+    auto rec = std::make_unique<Reconstructor<kN>>(
+        base.scene.length, options_for(installed ? Flaw::None : static_cast<Flaw>(flaw), base.scene.layout));
     std::array<Strain4, kN> eps{};
     std::vector<float> row(static_cast<std::size_t>(per_frame));
     for (int r = 0; r < runs; ++r) {

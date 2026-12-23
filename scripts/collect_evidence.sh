@@ -30,13 +30,16 @@ run() { # title, then the command: output goes to the report, status is noted
   printf '| C++ compiler | %s |\n' "$(${CXX:-c++} --version 2>&1 | head -1)"
   printf '| Python | %s |\n' "$(python3 --version 2>&1)"
   printf '| OpenTofu | %s |\n' "$(tofu version 2>/dev/null | head -1 || echo 'not installed')"
-  printf '\nNot run, because the tools or the account are not available here: AWS plan/apply, Docker build, Docker Compose, Prometheus, Grafana, kind and kubectl, MQTT to a broker, any GitHub Actions workflow.\n'
+  printf '\nNot run, because the tools or the account are not available here: AWS plan/apply, Docker build, Docker Compose, Prometheus, Grafana, kind and kubectl, dbt and DuckDB (the dbt models are run on SQLite by data/analytics, which is a different engine), MQTT to a broker, any GitHub Actions workflow, the numpy / PyTorch checks of the ML scripts (skipped when those libraries are missing).\n'
 } > "$TMP"
 
 LINES_KEPT=4 run "C++ tests" ./build/tests
 LINES_KEPT=5 run "C++ tests under AddressSanitizer and UBSan" make sanitize
 LINES_KEPT=6 run "Warnings are errors (the CI build flags), built to a scratch file" sh -c 'c++ -pthread -std=c++17 -Wall -Wextra -Wpedantic -Wshadow -Iinclude -O2 -Werror src/main.cpp src/experiments.cpp src/bench.cpp src/server.cpp src/aero_experiments.cpp src/dataset.cpp src/nn_cmd.cpp src/loadkf_cmd.cpp src/fatigue_cmd.cpp src/pipeline_cmd.cpp src/emit_cmd.cpp src/alloc_count.cpp -o "$(mktemp -u)" && echo "built with -Werror"'
+LINES_KEPT=6 run "Warnings are errors: the guard experiments (sensor_guard, guard_stream) built to scratch files" sh -c 'for s in sensor_guard guard_stream; do c++ -pthread -std=c++17 -Wall -Wextra -Wpedantic -Wshadow -Iinclude -O2 -Werror src/$s.cpp -o "$(mktemp -u)" || exit 1; echo "$s built with -Werror"; done'
 LINES_KEPT=6 run "Python tests (summary lines)" sh -c 'out=$(mktemp); python3 -m unittest discover -s cloud/tests > "$out" 2>&1; code=$?; grep -E "^(Ran |OK|FAILED|FAIL:|ERROR:)" "$out"; rm -f "$out"; exit $code'
+LINES_KEPT=6 run "ML script tests (summary lines)" sh -c 'out=$(mktemp); python3 -m unittest discover -s ml/tests > "$out" 2>&1; code=$?; grep -E "^(Ran |OK|FAILED|FAIL:|ERROR:)" "$out"; rm -f "$out"; exit $code'
+LINES_KEPT=8 run "Analytics: dbt models on the sample dataset, cross-checks, committed pages up to date" python3 -I data/analytics/report.py --check
 LINES_KEPT=6 run "Fleet demo (20 devices, 5 damaged, simulated)" make fleet-demo
 LINES_KEPT=16 run "Data-quality checks on a fresh fleet lake (20 devices, 600 rows)" make data-quality
 LINES_KEPT=4 run "Lambda packages (built twice: the bytes must match)" sh -c 'a=$(mktemp -d); b=$(mktemp -d); python3 cloud/scripts/build_lambda.py --out "$a" && python3 cloud/scripts/build_lambda.py --out "$b" && cmp "$a/alert_handler.zip" "$b/alert_handler.zip" && cmp "$a/api.zip" "$b/api.zip" && echo "reproducible: identical bytes"; code=$?; rm -rf "$a" "$b"; exit $code'

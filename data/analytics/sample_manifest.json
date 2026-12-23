@@ -1,0 +1,62 @@
+{
+  "note": "synthetic; see data/analytics/make_sample.py. Regenerate with --write-manifest.",
+  "seed": 20261222,
+  "start": "2026-12-01T00:00:00+00:00",
+  "days": 3,
+  "period_s": 600,
+  "devices": 24,
+  "rows_delivered": 10638,
+  "distinct_device_seq": 10362,
+  "duplicate_deliveries": 276,
+  "injected": {
+    "damaged_devices": {
+      "arm-0002": {
+        "onset_hours": 6,
+        "position_fraction": 0.31,
+        "loss_growth_per_hour": 0.0045
+      },
+      "arm-0005": {
+        "onset_hours": 20,
+        "position_fraction": 0.52,
+        "loss_growth_per_hour": 0.003
+      },
+      "arm-0009": {
+        "onset_hours": 30,
+        "position_fraction": 0.24,
+        "loss_growth_per_hour": 0.006
+      },
+      "wing-0018": {
+        "onset_hours": 44,
+        "position_fraction": 0.4,
+        "loss_growth_per_hour": 0.004
+      },
+      "wing-0023": {
+        "onset_hours": 12,
+        "position_fraction": 0.63,
+        "loss_growth_per_hour": 0.0035
+      }
+    },
+    "outage_devices": [
+      "arm-0003",
+      "wing-0020"
+    ],
+    "outage_window_hours": [
+      26,
+      29
+    ],
+    "outage_messages_delivered_late": 36,
+    "clock_ahead_device": "arm-0007",
+    "clock_ahead_ms": 45000,
+    "sequence_gap": {
+      "device": "arm-0010",
+      "from_seq": 120,
+      "missing": 12
+    },
+    "spoofing": {
+      "authenticated_thing": "wing-0021",
+      "claims_to_be": "arm-0001",
+      "messages": 6
+    }
+  },
+  "sha256": "9cdb97b1925271928a8346dc505e4f1c27ce10fe6a6efae1b5c1213c4bf2be81"
+}

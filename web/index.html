@@ -9,7 +9,7 @@
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--text); font:13px/1.45 -apple-system, system-ui, sans-serif; }
   .app { display:grid; grid-template-columns: minmax(0,1fr) 330px; height:100vh; }
-  .stage { display:grid; grid-template-rows: minmax(0,1fr) 190px; min-width:0; }
+  .stage { display:grid; grid-template-rows: minmax(0,1fr) 250px; min-width:0; }
   .view { position:relative; min-height:0; }
   #gl { width:100%; height:100%; display:block; cursor:grab; touch-action:none; }
   .title { position:absolute; left:16px; top:12px; pointer-events:none; }
@@ -17,7 +17,7 @@
   .title p, .legend, .hint { margin:2px 0 0; color:var(--dim); }
   .legend { position:absolute; left:16px; bottom:8px; display:flex; flex-wrap:wrap; gap:14px; pointer-events:none; }
   .sw { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; }
-  .charts { display:grid; grid-template-columns:1fr 1fr; grid-template-rows:minmax(0,1fr); border-top:1px solid var(--line); min-height:0; }
+  .charts { display:grid; grid-template-columns:.8fr .8fr 1.7fr; grid-template-rows:minmax(0,1fr); border-top:1px solid var(--line); min-height:0; }
   .chart { padding:8px 12px; min-width:0; min-height:0; display:flex; flex-direction:column; }
   .chart + .chart { border-left:1px solid var(--line); }
   .chart canvas { width:100%; flex:1 1 0; height:0; min-height:0; }
@@ -37,10 +37,32 @@
   select { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px; }
   .check { display:flex; gap:8px; align-items:center; }
   .off { opacity:.4; }
+  .health { padding:10px 12px; border-radius:6px; border:1px solid var(--line); font-weight:600; }
+  .health small { display:block; font-weight:400; color:var(--dim); margin-top:2px; }
+  .health.ok { border-color:var(--ok); color:var(--ok); }
+  .health.warn { border-color:#e3b341; color:#e3b341; }
+  .health.bad { border-color:var(--bad); color:var(--bad); }
+  .fibers { display:grid; grid-template-columns:repeat(5,1fr); gap:5px; margin-top:8px; }
+  .fib { border:1px solid var(--line); border-radius:6px; padding:4px 2px; text-align:center; font-size:11px; color:var(--dim); }
+  .fib b { display:block; font-size:15px; color:var(--text); }
+  .fib.ok b { color:var(--ok); }
+  .fib.suspect { border-color:var(--bad); } .fib.suspect b { color:var(--bad); }
+  .fib.maybe { border-color:#e3b341; } .fib.maybe b { color:#e3b341; }
+  .small { color:var(--dim); font-size:12px; margin-top:6px; }
+  .presets { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  button { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font:inherit; font-size:12px; cursor:pointer; text-align:left; }
+  button:hover { border-color:var(--accent); } button.clear { color:var(--ok); }
+  details { margin-top:8px; } summary { cursor:pointer; color:var(--dim); }
+  .events { overflow:auto; flex:1 1 0; min-height:0; font-size:12px; }
+  .events .e { padding:2px 0; border-bottom:1px solid var(--line); display:flex; gap:6px; }
+  .events .e time { color:var(--dim); font-variant-numeric:tabular-nums; flex:none; }
+  .events .e.bad { color:var(--bad); } .events .e.warn { color:#e3b341; } .events .e.ok { color:var(--ok); } .events .e.info { color:var(--accent); }
+  pre.tel { margin:4px 0 6px; padding:4px 8px; background:var(--bg); border:1px solid var(--line); border-radius:6px; font:10.5px/1.35 ui-monospace, Menlo, monospace; color:var(--dim); overflow:hidden; white-space:pre-wrap; }
+  pre.tel b { color:var(--text); font-weight:600; }
   @media (max-width: 860px) {
     .app { grid-template-columns:1fr; height:auto; }
-    .stage { grid-template-rows: 62vh 320px; }
-    .charts { grid-template-columns:1fr; grid-template-rows:1fr 1fr; }
+    .stage { grid-template-rows: 62vh 520px; }
+    .charts { grid-template-columns:1fr; grid-template-rows:1fr 1fr 1.4fr; }
     aside { border-left:0; border-top:1px solid var(--line); }
   }
 </style>
@@ -52,7 +74,7 @@
       <canvas id="gl"></canvas>
       <div class="title">
         <h1>GeoEdge</h1>
-        <p>Four fiber strain readings &rarr; 3D shape &rarr; damage location</p>
+        <p>Five fiber readings &rarr; sensor guard &rarr; 3D shape &rarr; damage location</p>
         <p class="hint">Drag to rotate, scroll to zoom. Rod drawn 3&times; thicker than it is.</p>
         <p class="hint" id="modeNote"></p>
       </div>
@@ -67,10 +89,20 @@
     <div class="charts">
       <div class="chart"><div>Stiffness loss along the rod <span class="hint">(band = true damage)</span></div><canvas id="loss"></canvas></div>
       <div class="chart"><div>Fiber strain, microstrain <span class="hint" id="range"></span></div><canvas id="strain"></canvas></div>
+      <div class="chart" id="eventsPanel">
+        <div>Telemetry <span class="hint">(the cloud message fields)</span></div>
+        <pre class="tel" id="tel">waiting for the first frame&hellip;</pre>
+        <div>Alerts <span class="hint" id="alertCount"></span></div>
+        <div class="events" id="events"></div>
+      </div>
     </div>
   </div>
   <aside>
-    <h2>Detector</h2>
+    <h2>Device health</h2>
+    <div class="health ok" id="health">Connecting&hellip;</div>
+    <div class="fibers" id="fibers"></div>
+    <div class="small" id="guardline"></div>
+    <h2>Damage detector</h2>
     <div class="status" id="status">Connecting&hellip;</div>
     <h2>Reconstruction against ground truth</h2>
     <div class="nums">
@@ -78,7 +110,33 @@
       <div class="num"><b id="ang">-</b><span>tip angle error, deg</span></div>
       <div class="num"><b id="rms">-</b><span>shape RMS, mm</span></div>
       <div class="num"><b id="lat">-</b><span>pipeline, &micro;s</span></div>
+      <div class="num"><b id="tipalt">-</b><span id="tipaltlabel">tip error, other choice, mm</span></div>
+      <div class="num"><b id="glat">-</b><span>sensor guard, &micro;s</span></div>
     </div>
+    <h2>Inject a sensor fault</h2>
+    <div class="presets">
+      <button data-q="fault=1&amp;fiber_a=1&amp;fiber_b=2">Swap fibers 1 &amp; 2</button>
+      <button data-q="fault=2&amp;fiber_a=2">Fiber 2 dies</button>
+      <button data-q="fault=3&amp;fiber_a=0&amp;offset_ue=800">Fiber 0 offset +800 &micro;&epsilon;</button>
+      <button data-q="fault=4&amp;fiber_a=1&amp;gain_pct=-30">Fiber 1 gain &minus;30%</button>
+      <button data-q="fault=1&amp;fiber_a=3&amp;fiber_b=4">Swap the two helices</button>
+      <button class="clear" data-q="fault=0">Clear the fault</button>
+    </div>
+    <label class="check"><input type="checkbox" id="guard" checked> Act on the guard's diagnosis</label>
+    <div class="small" id="faultinfo"></div>
+    <details><summary>Custom fault</summary>
+      <label>Fault</label>
+      <select id="fault"><option value="0">None</option><option value="1">Two fibers swapped</option><option value="2">Fiber dead</option>
+        <option value="3">Fiber offset</option><option value="4">Fiber gain error</option></select>
+      <label>Fiber (or first of the pair)</label>
+      <select id="fiber_a"><option value="0">0 straight</option><option value="1">1 straight</option><option value="2">2 straight</option>
+        <option value="3">3 helix</option><option value="4">4 helix (the extra one)</option></select>
+      <label>Second fiber of the swap</label>
+      <select id="fiber_b"><option value="0">0 straight</option><option value="1" selected>1 straight</option><option value="2">2 straight</option>
+        <option value="3">3 helix</option><option value="4">4 helix (the extra one)</option></select>
+      <label>Offset <output></output></label><input type="range" id="offset_ue" min="-2000" max="2000" step="50" value="800" data-unit=" &micro;&epsilon;">
+      <label>Gain error <output></output></label><input type="range" id="gain_pct" min="-60" max="60" step="5" value="-30" data-unit=" %">
+    </details>
     <h2>Geometry the software believes</h2>
     <select id="flaw">
       <option value="0">Correct geometry</option>
@@ -111,6 +169,8 @@
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
+let injectedAt = null, detectedAfter = null;   // simulated time of the last injection, and how long the page took to raise the alarm
+const accused = new Set();                    // fibers the guard blames, drawn thicker and red
 
 // ---------- backend ----------
 // Where the frames come from: `geoedge serve` on this machine (default), or the same C++ compiled to WebAssembly and run in
@@ -136,12 +196,14 @@ function readout(el) {
     : (el.id === 'damage_pos' ? v.toFixed(2) : v) + (el.dataset.unit || '');
 }
 function syncManual() { $('manual').classList.toggle('off', $('autoload').checked); }
-const controls = ['flaw', 'damage_pos', 'severity', 'force', 'direction', 'torque', 'noise_ue', 'temp_ue', 'weight'];
+const controls = ['flaw', 'damage_pos', 'severity', 'force', 'direction', 'torque', 'noise_ue', 'temp_ue', 'weight',
+  'fault', 'fiber_a', 'fiber_b', 'offset_ue', 'gain_pct'];
 for (const id of controls) {
   const el = $(id);
   readout(el);
   el.addEventListener('input', () => {
     readout(el);
+    if (id === 'fault') { injectedAt = el.value === '0' ? null : (frame ? frame.t : 0); detectedAfter = null; note('info', el.value === '0' ? 'You cleared the sensor fault' : 'You injected a custom fault'); }
     if (['force', 'direction', 'torque'].includes(id) && $('autoload').checked) {
       $('autoload').checked = false; send('autoload', 0); syncManual();
     }
@@ -149,11 +211,23 @@ for (const id of controls) {
   });
 }
 $('autoload').addEventListener('change', e => { send('autoload', e.target.checked ? 1 : 0); syncManual(); });
+$('guard').addEventListener('change', e => {
+  send('guard', e.target.checked ? 1 : 0);
+  note('info', e.target.checked ? 'You turned the guard\'s corrections on' : 'You turned the guard\'s corrections off: the shape is rebuilt from the raw readings');
+});
+// Preset buttons set the custom controls to the same values, so the page always shows what is injected.
+for (const b of document.querySelectorAll('button[data-q]')) b.addEventListener('click', () => {
+  const q = b.dataset.q, kv = Object.fromEntries(q.split('&').map(p => p.split('=')));
+  if (kv.fault === '0') { injectedAt = null; note('info', 'You cleared the sensor fault'); }
+  else { injectedAt = frame ? frame.t : 0; detectedAfter = null; note('info', 'You injected: ' + b.textContent.trim()); }
+  for (const [k, v] of Object.entries(kv)) { const el = $(k); if (el) { el.value = v; readout(el); } }
+  backend.set(q);
+});
 syncManual();
 // Make the server match the page after a reload.
 function pushAll() {
   const q = controls.map(id => `${id}=${$(id).value}`).join('&');
-  backend.set(`${q}&autoload=${$('autoload').checked ? 1 : 0}`);
+  backend.set(`${q}&autoload=${$('autoload').checked ? 1 : 0}&guard=${$('guard').checked ? 1 : 0}`);
 }
 
 // ---------- WebGL ----------
@@ -302,8 +376,9 @@ function render() {
 
   // fibers
   const fib = points(frame.fibers);
-  for (let i = 0; i < 3; i++) tube(fib.slice(i * (N + 1), (i + 1) * (N + 1)), 0.0022, [0.31, 0.84, 0.91], 5);
-  tube(points(frame.helix), 0.0022, [0.84, 0.51, 1.0], 5);
+  const RED = [1.0, 0.35, 0.25];
+  for (let i = 0; i < 3; i++) tube(fib.slice(i * (N + 1), (i + 1) * (N + 1)), accused.has(i) ? 0.0034 : 0.0022, accused.has(i) ? RED : [0.31, 0.84, 0.91], 5);
+  tube(points(frame.helix), accused.has(3) ? 0.0034 : 0.0022, accused.has(3) ? RED : [0.84, 0.51, 1.0], 5);
 
   // load arrow at the tip
   const [fx, fy, mz] = frame.load, tip = nodes[N];
@@ -369,6 +444,12 @@ function charts() {
 }
 
 function numbers() {
+  healthPanel();
+  telemetryPanel();
+  eventsPanel();
+  $('tipalt').textContent = frame.tip_alt_mm.toFixed(2);
+  $('tipaltlabel').textContent = frame.guard.on ? 'tip error with the guard off, mm' : 'tip error with the guard on, mm';
+  $('glat').textContent = frame.guard_us.toFixed(0);
   $('tip').textContent = frame.tip_mm.toFixed(2);
   $('ang').textContent = frame.ang_deg.toFixed(2);
   $('rms').textContent = frame.rms_mm.toFixed(2);
@@ -385,12 +466,108 @@ function numbers() {
   if (!frame.solved) st.textContent = 'Simulator did not converge for this load';
 }
 
+// ---------- health, alerts, telemetry ----------
+const FIBERS = ['straight', 'straight', 'straight', 'helix', 'helix, extra'];
+$('fibers').innerHTML = FIBERS.map((n, i) => `<div class="fib ok" id="fib${i}"><b>${i}</b>${n}</div>`).join('');
+const alarms = { sensor: { on: false, run: 0, quiet: 0, sig: '', sigRun: 0 }, damage: { on: false, run: 0, quiet: 0 } };
+const events = [];
+let eventsDirty = true, raised = 0;
+const pct = x => Math.round(x * 100) + '%';
+function note(level, text) {
+  events.unshift({ t: frame ? frame.t : 0, level, text });
+  if (events.length > 80) events.pop();
+  eventsDirty = true;
+}
+// Raises after `up` frames in a row, clears after `down` frames in a row without it. 30 frames are one second.
+function debounce(a, active, up, down) {
+  if (active) { a.run++; a.quiet = 0; if (!a.on && a.run >= up) { a.on = true; return 'raised'; } }
+  else { a.quiet++; a.run = 0; if (a.on && a.quiet >= down) { a.on = false; return 'cleared'; } }
+  return null;
+}
+function sensorText(g) {
+  if (g.status === 'identified') return `Sensor fault: ${g.best} (confidence ${pct(g.confidence)})`;
+  if (g.status === 'ambiguous') return `Sensor fault: ${g.best} or ${g.second} (the guard cannot tell which)`;
+  return 'Sensor readings are inconsistent and the guard cannot explain why';
+}
+function blamed(g) {
+  const s = new Set();
+  if (g.status === 'identified') { s.add(g.best_a); if (g.best_kind === 'swap') s.add(g.best_b); }
+  else if (g.status === 'ambiguous') { s.add(g.best_a); s.add(g.second_a); }
+  return s;
+}
+function trackAlarms(f) {
+  const g = f.guard, S = alarms.sensor;
+  const se = debounce(S, g.flag, 30, 60);
+  if (se === 'raised') {
+    raised++;
+    let after = '';
+    if (injectedAt === 'link') after = ' (the fault came from the start-up link)';
+    else if (injectedAt !== null && detectedAfter === null) { detectedAfter = f.t - injectedAt; after = `; ${detectedAfter.toFixed(1)} s after you injected it, including a 1 s hold`; }
+    else if (injectedAt === null) after = ' (nothing was injected: a false alarm of the guard)';
+    S.sig = g.status + g.best + g.second; S.sigRun = 0;
+    note('warn', sensorText(g) + after);
+  } else if (se === 'cleared') {
+    note('ok', 'Sensor alarm cleared');
+  } else if (S.on && g.flag) {
+    const sig = g.status + g.best + g.second;
+    if (sig !== S.sig) { S.sigRun++; if (S.sigRun >= 20) { S.sig = sig; S.sigRun = 0; note('info', 'The guard now says: ' + sensorText(g).replace('Sensor fault: ', '')); } } else S.sigRun = 0;
+  }
+  accused.clear();
+  if (S.on) for (const i of blamed(g)) accused.add(i);
+
+  const de = debounce(alarms.damage, f.found, 10, 30);
+  if (de === 'raised') {
+    raised++;
+    note('bad', `Damage alert: about ${Math.round(f.found_loss * 100)}% stiffness lost at ${f.found_pos.toFixed(2)} m` +
+      (f.severity < 0.05 ? ' (false alarm: the simulated rod is healthy)' : '') + (S.on ? '; a sensor alarm is active' : ''));
+  } else if (de === 'cleared') note('ok', 'Damage alert cleared');
+}
+function healthPanel() {
+  const g = frame.guard, S = alarms.sensor.on, D = alarms.damage.on, el = $('health');
+  let cls = 'ok', head = 'Healthy', sub = 'Sensors consistent, no damage reported';
+  if (S) {
+    cls = 'warn';
+    head = 'Sensor fault';
+    if (!g.flag) { head = 'Sensor fault clearing'; sub = 'The guard finds the readings consistent again; the alarm clears after 2 s of quiet.'; cls = 'warn'; }
+    else if (g.status === 'identified') sub = `${g.best}, confidence ${pct(g.confidence)}. ` + (g.on ? 'Readings corrected: shape and damage result still usable.' : 'Not corrected: shape and damage result are unreliable.');
+    else if (g.status === 'ambiguous') sub = `${g.best} or ${g.second}. ` + (g.on ? 'All five fibers are fitted: expect a few mm of tip error.' : 'Not corrected.');
+    else sub = 'Readings are inconsistent and the cause is not one the guard knows. Shape and damage result are unreliable.';
+    if (!g.on && g.flag) cls = 'bad';
+  }
+  if (D) { cls = 'bad'; head = S ? 'Sensor fault and damage alert' : 'Damage alert'; sub = `About ${Math.round(frame.found_loss * 100)}% stiffness lost at ${frame.found_pos.toFixed(2)} m` + (S ? '. ' + sub : ''); }
+  if (!frame.solved) { cls = 'warn'; head = 'Simulator did not converge'; sub = 'for this load'; }
+  el.className = 'health ' + cls;
+  el.innerHTML = `${head}<small>${sub}</small>`;
+  const sus = blamed(g);
+  for (let i = 0; i < 5; i++)
+    $('fib' + i).className = 'fib ' + (!S || !sus.has(i) ? 'ok' : g.status === 'identified' ? 'suspect' : 'maybe');
+  $('guardline').textContent = `Guard statistic ${g.z > 1e5 ? g.z.toExponential(1) : g.z.toFixed(1)} (alarm above ${g.alarm_z}), ${g.status}` +
+    (g.flag ? `, confidence ${pct(g.confidence)}` : '') + `. Memory restarts at a fault onset: ${g.restarts}.`;
+  $('faultinfo').textContent = (frame.fault.kind ? 'Injected: ' + frame.fault.description + '. ' : 'No sensor fault injected. ') + frame.fault.note;
+}
+function telemetryPanel() {
+  const n = frame.nodes, tip = n.slice(n.length - 3).map(v => v.toFixed(1)).join(', ');
+  const b = x => `<b>${x}</b>`;
+  $('tel').innerHTML = `{"device_id":${b('"demo-0001"')},"seq":${b(frame.seq)},"ts":${b(frame.t.toFixed(2))},"status":${b('"' + (frame.found ? 'alert' : 'ok') + '"')},\n` +
+    ` "tip_mm":[${b(tip)}],"damage_pos_m":${b(frame.found ? frame.found_pos.toFixed(3) : '0')},"damage_loss":${b(frame.found ? frame.found_loss.toFixed(3) : '0')}}`;
+  $('alertCount').textContent = raised ? `(${raised} raised)` : '';
+}
+function eventsPanel() {
+  if (!eventsDirty) return;
+  eventsDirty = false;
+  $('events').innerHTML = events.length ? events.map(e => `<div class="e ${e.level}"><time>${e.t.toFixed(1)}s</time><span>${e.text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</span></div>`).join('')
+    : '<div class="hint">No alerts yet. Inject a sensor fault, or add damage with the sliders, and watch what happens.</div>';
+}
+
 // ---------- data ----------
-let smoothedLatency = null, dirty = true, chartTick = 0;
+let smoothedLatency = null, smoothedGuard = null, dirty = true, chartTick = 0;
 function onFrame(data) {
   frame = data;
   smoothedLatency = smoothedLatency === null ? data.latency_us : 0.9 * smoothedLatency + 0.1 * data.latency_us;
   frame.latency_us = smoothedLatency;
+  smoothedGuard = smoothedGuard === null ? data.guard_us : 0.9 * smoothedGuard + 0.1 * data.guard_us;
+  frame.guard_us = smoothedGuard;
+  trackAlarms(data);
   dirty = true;
 }
 function loop() {
@@ -400,7 +577,20 @@ function loop() {
   }
   requestAnimationFrame(loop);
 }
+// A link such as #fault=1&fiber_a=1&fiber_b=2&guard=0&severity=0 starts the page with those settings (the screenshots in docs/evidence use it).
+function applyHash() {
+  for (const pair of location.hash.slice(1).split('&')) {
+    const [k, v] = pair.split('=');
+    const el = k && $(k);
+    if (!el || v === undefined || !(controls.includes(k) || k === 'guard' || k === 'autoload')) continue;
+    if (el.type === 'checkbox') el.checked = v === '1'; else el.value = decodeURIComponent(v);
+    readout(el);
+    if (k === 'fault' && v !== '0') injectedAt = 'link';   // injected by the link: the page cannot say how long ago
+  }
+  syncManual();
+}
 function fail(message) { $('status').className = 'status'; $('status').textContent = message; }
+applyHash();
 backend.start({ onMesh: m => { meshInfo = m; pushAll(); }, onFrame, onError: fail }).catch(e => fail('Could not start: ' + e.message));
 render();
 loop();

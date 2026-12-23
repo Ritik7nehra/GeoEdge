@@ -25,7 +25,7 @@ make test
 
 | command | what it does |
 |---|---|
-| `geoedge serve [port]` | live 3D viewer with load, damage, noise and geometry-error controls |
+| `geoedge serve [port]` | live 3D viewer and dashboard: load, damage, noise, geometry-error controls, health banner, telemetry, alerts, and sensor-fault injection (`docs/DASHBOARD.md`) |
 | `geoedge compare` | effect of each geometry error, saved to `results/` |
 | `geoedge sweep` | where damage detection works and fails, saved to `results/` |
 | `geoedge bench` | latency, allocations, memory, memory layout, saved to `results/` |
@@ -37,6 +37,8 @@ make test
 | `geoedge record \| geoedge stream` | the pipeline fed by CSV, with no simulator behind it |
 | `geoedge export beam.obj` | the reconstructed mesh |
 
+`make sensor-guard`, `make guard-stream` (about 10 minutes), `make heldout-eval` (about 40 s) and `make analytics` regenerate `results/sensor_guard.md`,
+`results/guard_stream.md`, `results/heldout_eval.md` and `results/analytics.{md,html}`; `make cloud-test` and `make ml-test` run the Python tests.
 `make sanitize` runs the tests under AddressSanitizer and UBSan. `make fast` builds `build/geoedge_fast` with `-O3`
 (optionally `ARCH="-march=native"`) and `make fast-bench` benchmarks it.
 
@@ -157,7 +159,8 @@ complete it. The devices are simulated; **nothing has been deployed to AWS**.
 
 | Component | Status | Evidence |
 |---|---|---|
-| C++ code (6807 checks), sanitizers | **Verified** (run) | `docs/evidence/local-checks.md` |
+| C++ code (9387 checks), sanitizers, warnings as errors | **Verified** (run) | `docs/evidence/local-checks.md` |
+| Hostile input: the model-file loader and the viewer query parser, against broken and randomly damaged input under ASan/UBSan. Found and fixed a buffer overflow and an integer overflow | **Verified** (run on the Mac, not yet in CI) | `docs/HARDENING.md` |
 | Telemetry schema contract (emit, Glue, IoT rules) | **Verified** (test) | `cloud/tests/test_contract.py` |
 | Alert lifecycle: 20 damaging messages give 1 alert and 1 e-mail | **Verified against fakes**; not DynamoDB, not AWS | `cloud/tests/test_alertstore.py`, `scripts/drills/alert_storm.py`, `docs/ALERTS.md` |
 | Terraform: fmt, validate, plan-time tests | **Verified** locally (OpenTofu, mocked provider) | `docs/evidence/local-checks.md` |
@@ -165,8 +168,11 @@ complete it. The devices are simulated; **nothing has been deployed to AWS**.
 | Docker image, kind, compose, Grafana | **Run in GitHub Actions, not on this Mac**: the image builds and runs, and the broker, the fleet and a 20-device backfill start on a throwaway kind cluster and pass the smoke test. `docker compose` with Prometheus and Grafana runs in CI too (`geoedge-compose`): telemetry reaches the broker, Prometheus scrapes the fleet and loads all 4 alerts, Grafana provisions the dashboard and runs all 7 panel queries, and `DeviceReportsDamage` fires while the three failure alerts stay quiet. Prometheus rules are also checked with `promtool` | `Dockerfile`, `observability/`, `k8s/` |
 | GitHub Actions workflows | **Run:** `geoedge-ci`, `geoedge-k8s`, `geoedge-compose` and `pages` pass on the latest commit (see the Actions tab). The first runs failed four ways, all fixed (`docs/KUBERNETES.md`). The deploy workflow is manual and has **not** run | `.github/workflows/*.yml` |
 | Data-quality checks (`make data-quality`) | **Verified** on the local lake layout | `docs/DATA.md`, `cloud/tests/test_data_quality.py` |
-| dbt models, Iceberg compaction | **Written, not run** | `data/dbt/`, `cloud/athena/compaction.sql` |
-| Fifth fiber | **Simulation, one cross-section only** | `docs/FIFTH_FIBER.md`, `results/fifth_fiber.md` |
+| dbt models on a reproducible sample (24 devices, 3 days, injected duplicates, an outage, a fast clock, dropped and spoofed messages): 4 singular and the generic tests, 9 analyst questions, 13 cross-checks against an independent recomputation and the injected truth | **Run on SQLite, not on dbt or Athena**: the SQL is the same text, the engine is not; dbt and DuckDB are not installed here. Found that "keep the last arrival" makes the delivery delay measure the redelivery (p99 25 s against 2.7 s) | `docs/DATA.md`, `results/analytics.md`, `results/analytics.html`, `data/analytics/` |
+| Iceberg compaction | **Written, not run** | `cloud/athena/compaction.sql` |
+| Sensor guard: five fibers, one parity residual, 26 hypotheses; names the faulty fiber (dead, offset, gain, swap) with a confidence, corrects the readings, and says what it cannot see (a swap of the two helices) | **Simulation.** 24 of 24 visible faults named within 2 frames of a mid-stream onset; 0.02 % of 95,840 healthy moving-load frames flagged. Found and fixed an onset gap and a threshold that fails on streams (`docs/SENSOR_GUARD.md`) | `docs/SENSOR_GUARD.md`, `results/sensor_guard.md`, `results/guard_stream.md`, `tests/test_main.cpp` |
+| ML held out of its training conditions, against the physics detector: precision, recall, false-alarm rate, calibration, inference time | **Run** (the numpy / PyTorch checks need those libraries, which are not installed on this Mac, so 3 of 34 ML tests skip here); simulated data only | `docs/ML_EVALUATION.md`, `results/heldout_eval.md`, `ml/tests/` |
+| Dashboard: health banner, telemetry, alerts, 3D shape, fault injection, both backends | **Run** in a browser pane (native server and WebAssembly) and in 5 headless screenshots; not on a phone | `docs/DASHBOARD.md`, `docs/evidence/dashboard-session.md`, `docs/evidence/dashboard-*.png` |
 
 Locally, `make fleet-demo` runs 20 devices, 5 with injected damage: all 5 found, no false alarm, median position error 0.8 mm
 (simulation, one seed). Fault drills and what they showed: `docs/TROUBLESHOOTING.md`. A review of the cloud layer and a roadmap
@@ -200,8 +206,9 @@ Answers that do not come from this code: a constant-curvature circle, `FL^3/3EI`
 zero allocations per frame, a beam-theory integral for the elliptical lift, the stiffness taper and coupling, the lock-free
 ring buffer across two threads, the C++ network against PyTorch's output (float32 and int8), the heap-free forward pass, tip error
 bars against Monte Carlo, the Kalman filter, and the arm and wing platforms (healthy: no alarm; 30 % loss: found in the right place;
-wing: false alarms appear without the right profile). 6807 checks pass plain, under ASan/UBSan, and with clang. The networks
-are checked only on the arm; the new Python scripts are not covered by tests.
+wing: false alarms appear without the right profile), the sensor guard (healthy and faulty streams, the invisible swap, the onset restart) and the viewer's JSON for every fault and
+hostile setting. 9387 checks pass plain, under ASan/UBSan, and with `-Werror`. The networks are checked only on the arm. The Python
+scripts have tests (`make cloud-test`: 129, `make ml-test`: 34, 3 of which need numpy and PyTorch and skip on a Mac without them).
 
 ## Limitations
 
@@ -211,13 +218,16 @@ are checked only on the arm; the new Python scripts are not covered by tests.
 - The arm sees loads at the tip; the wing detector also fits a uniform and a linear distributed load. Self-weight is in
   the simulator but not in the arm detector.
 - The healthy structure's stiffness profile (taper, coupling) must be known well; the wing results show what happens if not.
-- The neural detectors were trained on one simulator and have been tested on installed-layout errors from the same simulator,
-  not on other physics, other structures, or real data. The wing has no trained network.
+- The neural detectors were trained on one simulator. `docs/ML_EVALUATION.md` tests them on conditions held out of training (still the
+  same simulator), not on other physics, other structures, or real data. The wing has no trained network.
 - Damage growth uses an assumed exponential law; the Kalman filter is overconfident under vibration; int8 gives no speed-up.
 - Latency and jitter were measured on a shared 2-vCPU Linux VM. ARM and float-only builds were not tried (no cross compiler).
 - One damage region is reported. Losses under 10 % are ignored by design.
-- Four fibers for four unknowns: no redundancy to expose a bad sensor. This is the measured weak point: all learned and physics
-  detectors miss or mis-locate damage when two fibers are swapped, and none of them says so.
+- Four fibers for four unknowns: no redundancy to expose a bad sensor. A fifth fiber gives one parity check, and the sensor guard
+  (`docs/SENSOR_GUARD.md`) turns it into a named, corrected fault in simulation. What it cannot do: it is blind to a swap of the two
+  helices and cannot tell a helix offset from the other helix's (both are structural, not tuning), a common temperature change is
+  invisible to it, faults under about 10 microstrain are caught late or not at all, and a clocking of the whole bundle is a change of
+  coordinates no consistency check sees. The unguarded detectors still miss or mis-locate damage when two fibers are swapped, and say nothing.
 - The ROC numbers use the largest per-run score; the production alarm rule (z >= 6 and loss >= 10 %) is stricter, and the Python
   scoring averages 40 frames where the C++ `LearnedDetector` uses exponential pooling (0.95). Neither changes the ranking, but neither is the same number.
 - Not hard real time, and nothing runs on neuromorphic hardware.

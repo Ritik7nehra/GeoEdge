@@ -1,5 +1,6 @@
 CXX      ?= c++
 CXXFLAGS ?= -O2
+SCALE    ?= 1
 FLAGS    := -pthread -std=c++17 -Wall -Wextra -Wpedantic -Wshadow -Iinclude $(CXXFLAGS)
 HDRS     := $(wildcard include/geoedge/*.hpp)
 APP_SRC  := src/main.cpp src/experiments.cpp src/bench.cpp src/server.cpp src/aero_experiments.cpp src/dataset.cpp src/nn_cmd.cpp src/loadkf_cmd.cpp src/fatigue_cmd.cpp src/pipeline_cmd.cpp src/emit_cmd.cpp src/alloc_count.cpp
@@ -62,6 +63,32 @@ build/fifth_fiber: src/fifth_fiber.cpp $(HDRS) | build
 fifth-fiber: build/fifth_fiber
 	./build/fifth_fiber results/fifth_fiber.md
 
+# Sensor guard experiment (docs/SENSOR_GUARD.md): its own binary too; `make sensor-guard SCALE=0.25` for a quick look
+build/sensor_guard: src/sensor_guard.cpp $(HDRS) | build
+	$(CXX) $(FLAGS) src/sensor_guard.cpp -o $@
+
+sensor-guard: build/sensor_guard
+	./build/sensor_guard results/sensor_guard.md $(SCALE)
+
+# Sensor guard on live streams (docs/SENSOR_GUARD.md, "Live streams"): the viewer's own World, about 5 minutes; SCALE=0.1 for a quick look
+build/guard_stream: src/guard_stream.cpp $(HDRS) | build
+	$(CXX) $(FLAGS) src/guard_stream.cpp -o $@
+
+guard-stream: build/guard_stream
+	./build/guard_stream results/guard_stream.md $(SCALE)
+
+# Python tests for ml/ (standard library only; the parts that need numpy and torch skip themselves)
+ml-test:
+	python3 -m unittest discover -s ml/tests
+
+# Sample lake, the dbt models on SQLite, analyst questions, results page (docs/DATA.md); stdlib only
+analytics:
+	python3 -I data/analytics/report.py --out results/analytics
+
+# Held-out evaluation of the shipped networks against the physics detector (docs/ML_EVALUATION.md), about 40 s
+heldout-eval: build/geoedge
+	python3 -I ml/evaluate_heldout.py --out results/heldout_eval.md --workdir build/heldout
+
 # Lambda packages for cloud/terraform (build/lambda/*.zip); run before `terraform plan` or `apply`
 lambda-zip:
 	python3 cloud/scripts/build_lambda.py
@@ -88,4 +115,4 @@ bench-local: build/geoedge
 clean:
 	rm -rf build
 
-.PHONY: all test serve results sanitize clean fast fast-bench cloud-test fleet-demo lambda-zip evidence fifth-fiber bench-local data-quality site
+.PHONY: all test serve results sanitize clean fast fast-bench cloud-test fleet-demo lambda-zip evidence fifth-fiber sensor-guard guard-stream ml-test heldout-eval analytics bench-local data-quality site

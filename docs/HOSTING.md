@@ -60,3 +60,13 @@ Not checked: other browsers than the one used here, and phones.
 Settings > Pages > Source: "GitHub Actions" (or `gh api -X POST repos/<owner>/<repo>/pages -f build_type=workflow`). The
 workflow `pages.yml` then deploys on every push to `main` that touches the viewer, and can be started by hand
 (`gh workflow run pages.yml`). To use another account, change the URL in `README.md` and this file.
+
+## What the page does now (added 2026-12-22)
+
+The page is the dashboard described in `docs/DASHBOARD.md`: health banner, telemetry, alerts and the reconstructed shape, with buttons that
+inject a sensor fault. In the WebAssembly build, `World::step` returns the same JSON as the server's `/events`, and the controls go through
+`geoedge_set` instead of `/set`. Nothing else changed in how it is hosted; the build is still `scripts/build_site.sh` and `cloud/tests/test_site.py`
+still checks the page against the World's fields before anything is published.
+
+A link can start the page in a given state, which is how the screenshots in `docs/evidence/` were made:
+`https://ritik7nehra.github.io/GeoEdge/#fault=1&fiber_a=1&fiber_b=2&guard=0&severity=0`.

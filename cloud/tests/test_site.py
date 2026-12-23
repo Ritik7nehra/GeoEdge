@@ -34,8 +34,31 @@ class SiteBuild(unittest.TestCase):
         header = read("include/geoedge/viewer_world.hpp")
         fields = set(re.findall(r'\{"(\w+)", &Params::', header))
         html = read("web/index.html")
-        controls = set(re.findall(r"const controls = \[(.*?)\];", html, flags=re.S)[0].replace("'", "").replace(" ", "").split(","))
-        self.assertEqual(controls | {"autoload"}, fields)
+        controls = set(re.findall(r"const controls = \[(.*?)\];", html, flags=re.S)[0].replace("'", "").replace(" ", "").replace("\n", "").split(","))
+        self.assertEqual(controls | {"autoload", "guard"}, fields)  # the two checkboxes are wired by hand
+
+    def test_every_element_the_script_looks_up_exists_in_the_page(self):
+        html = read("web/index.html")
+        script = html[html.index("<script>\n'use strict';"):]
+        used = set(re.findall(r"\$\('(\w+)'\)", script)) | set(re.findall(r"getElementById\('(\w+)'\)", script))
+        declared = set(re.findall(r'\bid="(\w+)"', html[:html.index("<script>")]))
+        # ids built at run time: fib0 to fib4 (the five fiber chips)
+        built = {f"fib{i}" for i in range(5)}
+        self.assertEqual(sorted(used - declared - built), [])
+        self.assertTrue({"health", "events", "tel", "guard", "fault", "fibers"} <= declared)
+
+    def test_the_page_reads_only_fields_the_world_emits(self):
+        """The page parses one JSON object per frame; a key it reads that the World does not write is undefined at run time."""
+        header = read("include/geoedge/viewer_world.hpp")
+        emitted = set(re.findall(r'\\"(\w+)\\":', header)) | set(re.findall(r'append\(s, "(\w+)"', header))
+        html = read("web/index.html")
+        script = html[html.index("<script>\n'use strict';"):]
+        read_keys = set(re.findall(r"\b(?:frame|data)\.(\w+)", script))
+        read_keys |= set(re.findall(r"\b(?:frame|data|f)\.guard\.(\w+)", script)) | set(re.findall(r"\b(?:frame|data|f)\.fault\.(\w+)", script))
+        js_only = {"latency_us", "guard_us"}  # smoothed in the page; the World also sends them
+        self.assertEqual(sorted(read_keys - emitted - js_only), [])
+        for key in ("guard", "fault", "tip_alt_mm", "seq", "t", "status", "best_a", "second_a", "alarm_z", "restarts"):
+            self.assertIn(key, emitted)
 
     def test_the_server_and_the_browser_build_share_one_world(self):
         self.assertIn("geoedge/viewer_world.hpp", read("src/server.cpp"))

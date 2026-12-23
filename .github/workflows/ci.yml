@@ -43,6 +43,8 @@ jobs:
       - run: make build/geoedge
       - name: Python tests (device output, schema contract, fleet, alert store and API with fakes, provisioning, Terraform and Kubernetes static checks)
         run: python3 -m unittest discover -s cloud/tests -v
+      - name: Python tests for ml/ (metrics, contracts with the C++ side; numpy and torch parts skip themselves)
+        run: python3 -m unittest discover -s ml/tests -v
       - name: Lambda packages build and are reproducible
         run: |
           make lambda-zip

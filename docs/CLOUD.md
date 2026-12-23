@@ -79,6 +79,8 @@ Fleet demo, run on the author's Mac (Apple clang, simulated data, one seed): 20 
 
 ## Deploy to AWS (your account, your cost)
 
+New to AWS? `docs/AWS_WALKTHROUGH.md` explains the account types (the Free Tier of the newer sign-up cannot create Firehose), the `aws login` step and each command below in order.
+
 Use a separate account or one with billing alerts you trust. The stack is small (IoT Core, Firehose, S3, Athena, a few
 alarms) but is not free of charge: IoT Core bills per message and connection minute, Firehose per GB, Athena per TB
 scanned, and the hot path adds SQS, Lambda, DynamoDB (on demand), API Gateway and CloudWatch. At 10 devices sending 1 message per
@@ -137,8 +139,8 @@ terraform -chdir=cloud/terraform destroy -var-file=envs/dev.tfvars
 
 | Item | Status |
 |---|---|
-| C++ code, plain and with AddressSanitizer + UBSan | Run: 6807 checks, 0 failed |
-| Python tests (device output, schema contract, fleet and metrics, alert store, API, Lambda, provisioning, Terraform / Kubernetes / observability static checks) | Run: all pass. The alert store and API run against an **in-repo emulation of DynamoDB** (`cloud/tests/fakes.py`) that evaluates the real expression strings; it is not DynamoDB |
+| C++ code, plain and with AddressSanitizer + UBSan | Run: 9387 checks, 0 failed |
+| Python tests (device output, schema contract, fleet and metrics, alert store, API, Lambda, provisioning, Terraform / Kubernetes / observability static checks, the analytics sample, the page against the World's JSON) | Run: all pass (129 tests). The alert store and API run against an **in-repo emulation of DynamoDB** (`cloud/tests/fakes.py`) that evaluates the real expression strings; it is not DynamoDB |
 | Alert behaviour: 20 damaging messages -> 1 alert, 1 notification | Run with the real `emit` output and fakes (`test_alert_pipeline.py`, `scripts/drills/alert_storm.py`). **Not run on AWS** |
 | `terraform fmt`, `validate` (OpenTofu 1.13, AWS provider 5.x), both directories | Run: formatted and valid. Checks syntax, types and resource arguments, not IAM semantics or what AWS accepts |
 | `terraform test` (plan-time, mocked provider) | Run: variable validation, the kill switch, rule SQL text, per-prefix lake expiry, saved queries. No AWS involved |
@@ -151,7 +153,8 @@ terraform -chdir=cloud/terraform destroy -var-file=envs/dev.tfvars
 | GitHub Actions workflows | `geoedge-ci` (C++ build and tests on Linux and macOS, sanitizers, fleet and Lambda tests, `terraform fmt`/`validate`/`test` with HashiCorp Terraform, image build and run, Trivy report-only, promtool), `geoedge-k8s`, `geoedge-compose` and `pages` pass. The manual deploy workflow has **not** run. Every Action is pinned to a commit SHA (a test fails if one is not); the SHAs were resolved from the tags on 2026-12-21 and the Action code was not audited |
 | Alert latency, cost, throughput on AWS | **Not measured** |
 | Data-quality checks on the local lake layout | Run: pass on a fresh 20-device lake; 14 tests inject each defect (`data/dq/check_lake.py`, `docs/DATA.md`) |
-| dbt models, Iceberg compaction SQL | **Written, not run.** Only text checks against the Glue schema (`test_dbt_static.py`). Scan bytes before and after compaction are **not measured** |
+| dbt models | **The same SQL run on SQLite** against a reproducible sample (4 singular and the generic tests, 13 cross-checks, 9 analyst questions: `docs/DATA.md`, `results/analytics.md`). **Not run under dbt or on Athena** (neither is available here) |
+| Iceberg compaction SQL | **Written, not run.** Only text checks against the Glue schema (`test_dbt_static.py`). Scan bytes before and after compaction are **not measured** |
 | Fifth-fiber study | Run: section-level simulation only (`results/fifth_fiber.md`); not connected to the cloud layer |
 
 Before claiming "deployed" you need, with evidence in `docs/evidence/`: a reviewed `plan`, a successful `apply`, a device message

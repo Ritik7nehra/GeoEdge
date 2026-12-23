@@ -23,6 +23,9 @@ public:
     static constexpr int kMaxCh = 16, kMaxK = 5, kMaxLayers = 4;
     static constexpr int kPad = 8;            // largest padding: dilation 4 x half-kernel 2
     static constexpr int kRow = N + 2 * kPad;
+    // Channels a LearnedDetector can supply: 4 fibers + position, or 3 curvature components + position. A model whose first
+    // layer asks for more would make the detector read and write past its input buffer, so load() refuses it.
+    static constexpr int kMaxInputCh = 5;
 
     struct Layer {
         int cin = 0, cout = 0, k = 0, dil = 1;
@@ -42,6 +45,7 @@ public:
         return err;
     }
 
+    bool loaded() const { return count_ > 0; }
     int input_channels() const { return layers_[0].cin; }
     int layer_count() const { return count_; }
 
@@ -129,27 +133,33 @@ private:
         std::int32_t n = 0;
         if (!rd(f, magic, 8) || std::string(magic, 8) != "GENN0001") return "not a GeoEdge model file";
         if (!rd(f, &n, 1) || n < 1 || n > kMaxLayers) return "bad layer count";
-        count_ = n;
+        // Read into a scratch copy, so a file that fails halfway leaves this object exactly as it was.
+        std::array<Layer, kMaxLayers> scratch{};
         for (int l = 0; l < n; ++l) {
-            Layer& L = layers_[static_cast<std::size_t>(l)];
+            Layer& L = scratch[static_cast<std::size_t>(l)];
             std::int32_t h[5];
             if (!rd(f, h, 5)) return "truncated model";
             L.cin = h[0], L.cout = h[1], L.k = h[2], L.dil = h[3], L.relu = h[4] != 0;
             if (L.cin < 1 || L.cin > kMaxCh || L.cout < 1 || L.cout > kMaxCh || L.k < 1 || L.k > kMaxK || L.k % 2 == 0 ||
-                L.dil < 1 || L.dil * (L.k / 2) > kPad)
+                L.dil < 1 || static_cast<long long>(L.dil) * (L.k / 2) > kPad)  // 64-bit: dil comes from the file and may be huge
                 return "layer shape outside what this build supports";
+            if (l == 0 && L.cin > kMaxInputCh) return "first layer takes more input channels than a detector can supply";
             const std::size_t nw = static_cast<std::size_t>(L.cin * L.cout * L.k);
             float s[2];
             if (!rd(f, L.w.data(), nw) || !rd(f, L.b.data(), static_cast<std::size_t>(L.cout)) || !rd(f, s, 2)) return "truncated model";
             L.w_scale = s[0], L.in_scale = s[1];
+            for (int i = 0; i < L.cout; ++i)
+                if (!std::isfinite(L.b[static_cast<std::size_t>(i)])) return "non-finite bias";
             if (!(L.w_scale > 0.f) || !(L.in_scale > 0.f) || !std::isfinite(L.w_scale) || !std::isfinite(L.in_scale)) return "bad scale";
             for (std::size_t i = 0; i < nw; ++i) {
                 if (!std::isfinite(L.w[i])) return "non-finite weight";
                 L.wq[i] = quantize(L.w[i], L.w_scale);
             }
-            if (l > 0 && L.cin != layers_[static_cast<std::size_t>(l) - 1].cout) return "layer widths do not chain";
+            if (l > 0 && L.cin != scratch[static_cast<std::size_t>(l) - 1].cout) return "layer widths do not chain";
         }
-        if (layers_[static_cast<std::size_t>(n) - 1].cout != 1) return "last layer must have one output";
+        if (scratch[static_cast<std::size_t>(n) - 1].cout != 1) return "last layer must have one output";
+        layers_ = scratch;
+        count_ = n;
         return {};
     }
 
@@ -208,6 +218,7 @@ private:
     float pooled(int k) const { return weight_ > 0.f ? pool_[static_cast<std::size_t>(k)] / weight_ : 0.f; }
 
     void finish() {
+        if (!net_.loaded()) return;  // no model: score stays 0 (indexing by input_channels() - 1 would be -1)
         const int cin = net_.input_channels();
         for (int i = 0; i < N; ++i) x_[static_cast<std::size_t>((cin - 1) * N + i)] = (static_cast<float>(i) + 0.5f) / N;
         std::array<float, N> logit{};
@@ -225,7 +236,7 @@ private:
     NnInput kind_;
     bool int8_;
     float lambda_;
-    std::array<float, 5 * N> x_{};
+    std::array<float, SegNet<N>::kMaxInputCh * N> x_{};
     std::array<float, N> pool_{};
     float weight_ = 0.f;
 };

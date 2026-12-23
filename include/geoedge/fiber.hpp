@@ -34,6 +34,13 @@ struct FiberLayout {
     double helix_rate = 2 * kPi / 0.10;                              // one turn every 100 mm [rad/m]
 };
 
+// A fifth fiber for the sensor guard (docs/SENSOR_GUARD.md): a second helix of opposite handedness, same radius. The layout is
+// called 5B in docs/FIFTH_FIBER.md; its start angle was chosen there for conditioning. Nothing in the four-fiber path uses it.
+struct ExtraFiber {
+    double theta0 = 11.0 * kPi / 180.0;  // angle at s = 0 [rad]
+    double rate = -2 * kPi / 0.10;       // [rad/m], negative = opposite handedness to FiberLayout::helix_rate
+};
+
 // Linear map from section state to the four readings, averaged over a gauge of
 // length h centred at s. Averaging matters for the helical fiber: it turns
 // through an appreciable angle inside one gauge length.

@@ -162,6 +162,25 @@ public:
         }
     }
 
+    // Gauge-averaged reading of the fifth fiber (an ExtraFiber helix), same physics as measure(). The caller supplies the
+    // generator, so the noise of the four original fibers (measure()) is untouched.
+    void measure_extra(Rng& rng, const ExtraFiber& x, std::array<double, N>& out) const {
+        const double ds = scene_.length / kFine;
+        const double r = scene_.layout.radius, a = x.rate;
+        for (int k = 0; k < N; ++k) {
+            double sum = 0;
+            for (int j = 0; j < Sub; ++j) {
+                const std::size_t i = static_cast<std::size_t>(k * Sub + j);
+                const double s = (static_cast<double>(i) + 0.5) * ds;
+                const double th = x.theta0 + a * s;
+                const Vec3 d{r * std::cos(th), r * std::sin(th), 0};
+                const Vec3 dd{-r * a * std::sin(th), r * a * std::cos(th), 0};
+                sum += norm(Vec3{0, 0, 1.0 + axial_[i]} + cross(kappa_[i], d) + dd) / std::sqrt(1 + r * r * a * a) - 1.0;
+            }
+            out[static_cast<std::size_t>(k)] = sum / Sub + scene_.temperature + scene_.noise_sigma * rng.gauss();
+        }
+    }
+
     // True shape sampled at the N+1 segment boundaries.
     Vec3 node_position(int k) const { return p_[static_cast<std::size_t>(k * Sub)]; }
     const Mat3& node_frame(int k) const { return frame_[static_cast<std::size_t>(k * Sub)]; }

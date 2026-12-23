@@ -5,7 +5,8 @@ Phase 5 of `docs/PORTFOLIO_PLAN.md` (option A). What was run, and what was only 
 | Piece | Where | Status |
 |---|---|---|
 | Data-quality checker for the lake layout | `data/dq/check_lake.py`, `make data-quality` | **Run** on a fresh 20-device fleet lake (600 rows, passes) and by `cloud/tests/test_data_quality.py` (14 tests, each defect injected) |
-| dbt project: staging, two marts, tests | `data/dbt/` | **Written, not run** (dbt is not installed, no AWS). Checked against the Glue schema by `cloud/tests/test_dbt_static.py` |
+| dbt project: staging, two marts, tests | `data/dbt/` | **dbt itself: written, not run** (dbt is not installed, no AWS); checked against the Glue schema by `cloud/tests/test_dbt_static.py`. **The same SQL: run on SQLite** against a reproducible sample, see "Analytics on a sample" below |
+| Sample dataset, analyst queries, results page | `data/analytics/`, `results/analytics.md` / `.html`, `make analytics` | **Run.** Synthetic data with six injected problems; 13 cross-checks, 15 dbt tests, 9 questions; 21 tests in `cloud/tests/test_analytics.py` |
 | Iceberg compaction (create, merge, optimize, vacuum, retention) | `cloud/athena/compaction.sql` | **Written, not run.** Column lists checked by `test_dbt_static.py` |
 | Saved Athena queries | `cloud/terraform/athena_queries.tf` | Validated and plan-tested with a mocked provider; not applied |
 | S3 expiry per prefix, not bucket-wide | `cloud/terraform/lake.tf` | Plan-tested (`tofu test`): no rule covers `iceberg/` |
@@ -41,6 +42,40 @@ singular tests (duplicates, status against `damage_found`, payload against authe
 To run it (not done): `pip install dbt-athena-community`, copy `data/dbt/profiles.yml.example` to `~/.dbt/profiles.yml`, fill in the
 bucket, `cd data/dbt && dbt build`. The test keys use the pre-1.8 `tests:` spelling, which newer dbt versions accept with a
 deprecation warning. The models are Trino SQL as Athena runs it; they have never been parsed by Athena.
+
+## Analytics on a sample
+
+`dbt` and Athena are not available here, so the claim "the models work" had never been tested. `data/analytics/` closes the part of that
+gap that can be closed without them.
+
+```
+python3 data/analytics/make_sample.py build/analytics/lake --check    # 24 devices, 3 days, byte-identical on every machine (sha256 in sample_manifest.json)
+python3 data/analytics/run_models.py build/analytics/lake             # the dbt models and tests, on SQLite
+make analytics                                                        # everything, and rewrites results/analytics.md and .html
+```
+
+* `make_sample.py` writes a lake in the S3 layout (`dt=YYYY-MM-DD/<device>.jsonl`) from a seeded integer generator, with problems
+  injected at known places: five devices that develop damage (at different rates), 3 % duplicate deliveries, a 3-hour link outage on two
+  devices, a device whose clock is 45 s fast, 12 missing sequence numbers, and a certificate that publishes 6 messages claiming to be
+  another device. `--clean` leaves out everything except the damage. **The physics columns are random numbers**: only ids, times,
+  status and damage fields are meaningful.
+* `run_models.py` reads the SQL files of `data/dbt` (models, singular tests, the generic tests in `schema.yml`), resolves the few Jinja
+  calls (`source`, `ref`, `var`, `config`), replaces `current_date` by a fixed date, and runs the SQL on SQLite with the Athena
+  functions it uses supplied as small functions. It is **not dbt**: no compilation, no adapter, no `dbt build`, and a generic test
+  other than `not_null`/`unique`/`accepted_values` would be refused, not run.
+* `oracle.py` recomputes the three models and the data-quality counts in plain Python from the raw lines. `report.py` compares the two,
+  and compares both with what the generator injected (the alerting devices are the damaged ones, the loss growth per day is within 3 %
+  of the injected rate, the 12 missing sequence numbers, the 6 spoofed messages, the fast-clock device, the outage devices).
+* `questions.sql` holds nine analyst questions; `results/analytics.md` (and `.html`, standalone) shows each query with its answer.
+
+What it found: the `assert_payload_matches_authenticated_thing` test fails on the sample, as it should (6 spoofed messages), while the
+duplicate test passes because staging removes duplicates first; pointed at the raw table it returns 276 pairs. A mutation test removes
+the de-duplication from staging and checks that the tests and cross-checks notice. And one weakness in the models: "keep the copy that
+arrived last" makes `delivery_delay_ms` measure the redelivery, not the first arrival (the page quantifies it on the sample's assumed
+redelivery timing; nothing was changed in the models).
+
+What it does not show: that Athena accepts the models (Trino SQL, never parsed here), that dbt resolves them, what scan bytes cost, or
+anything about real telemetry. SQLite computes exact percentiles where Athena's `approx_percentile` is approximate.
 
 ## Compaction
 
